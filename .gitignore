@@ -1,0 +1,25 @@
+# API keys and secrets
+.env
+
+# Data files (too large for GitHub)
+data/reports/
+data/indexes/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# OS files
+.DS_Store
+Thumbs.db
+
