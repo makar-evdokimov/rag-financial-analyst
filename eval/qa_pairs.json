@@ -1,0 +1,338 @@
+[
+  {
+    "id": "apple_001",
+    "company": "Apple",
+    "category": "revenue",
+    "question": "How did Apple's total net sales change in fiscal year 2025 compared to fiscal year 2024, and what product categories drove the growth?",
+    "ground_truth": "Apple's total net sales increased 6% to $416.161 billion in fiscal year 2025, up from $391.035 billion in fiscal year 2024. The primary growth drivers were Services (up 14% to $109.158 billion), Mac (up 12% to $33.708 billion), and iPhone (up 4% to $209.586 billion), partially offset by a decline in Wearables, Home and Accessories (down 4% to $35.686 billion)."
+  },
+  {
+    "id": "apple_002",
+    "company": "Apple",
+    "category": "expenses",
+    "question": "What were Apple's research and development and selling, general and administrative expenses in fiscal year 2025, and how did they compare to fiscal year 2024?",
+    "ground_truth": "In fiscal year 2025, Apple's R&D expenses were $34.550 billion (up 10% from $31.370 billion in 2024) and selling, general and administrative expenses were $27.601 billion (up 6% from $26.097 billion in 2024), bringing total operating expenses to $62.151 billion versus $57.467 billion in 2024. R&D growth was driven primarily by increases in headcount-related expenses and infrastructure-related costs, while SG&A growth was driven by headcount-related expenses and variable selling expenses."
+  },
+  {
+    "id": "apple_003",
+    "company": "Apple",
+    "category": "segments",
+    "question": "Which of Apple's reportable geographic segments saw a decline in net sales in fiscal year 2025, and what was the magnitude of that decline?",
+    "ground_truth": "Greater China was the only reportable segment to post a net sales decline in fiscal year 2025, falling 4% to $64.377 billion from $66.952 billion in fiscal year 2024. The decrease was primarily attributable to lower net sales of iPhone, partially offset by higher net sales of Mac."
+  },
+  {
+    "id": "apple_004",
+    "company": "Apple",
+    "category": "segments",
+    "question": "What was the operating income for Apple's Europe segment in fiscal year 2025, and how did it compare to fiscal year 2024?",
+    "ground_truth": "Apple's Europe segment reported operating income of $47.739 billion in fiscal year 2025, compared to $41.790 billion in fiscal year 2024, representing an increase of approximately $5.949 billion or roughly 14%. Europe segment net sales grew 10% to $111.032 billion in 2025, driven primarily by higher net sales of Services, iPhone, and Mac."
+  },
+  {
+    "id": "apple_005",
+    "company": "Apple",
+    "category": "cash_flow",
+    "question": "How much cash did Apple generate from operating activities in fiscal year 2025, and what were the primary uses of cash in financing activities during the same period?",
+    "ground_truth": "Apple generated $111.482 billion in cash from operating activities in fiscal year 2025, compared to $118.254 billion in fiscal year 2024. The primary uses of cash in financing activities were repurchases of common stock ($90.711 billion), payments for dividends and dividend equivalents ($15.421 billion), and repayments of term debt ($10.932 billion), resulting in total cash used in financing activities of $120.686 billion."
+  },
+  {
+    "id": "apple_006",
+    "company": "Apple",
+    "category": "balance_sheet",
+    "question": "What was Apple's total shareholders' equity as of September 27, 2025, and what were the primary components driving the change from the prior year-end balance?",
+    "ground_truth": "Apple's total shareholders' equity was $73.733 billion as of September 27, 2025, up from $56.950 billion as of September 28, 2024. The increase was primarily driven by net income of $112.010 billion and share-based compensation of $13.246 billion, more than offsetting $90.052 billion in common stock repurchases charged to accumulated deficit and $15.413 billion in dividends and dividend equivalents declared."
+  },
+  {
+    "id": "apple_007",
+    "company": "Apple",
+    "category": "risks",
+    "question": "What specific legal and regulatory risks related to the European Union's Digital Markets Act does Apple disclose, including any financial penalties already imposed?",
+    "ground_truth": "Apple discloses that on April 23, 2025, the European Commission fined the company \u20ac500 million in its Article 5(4) Investigation related to how developers may communicate offers to end users and conclude contracts outside the App Store, and issued a cease and desist order. An additional Article 6(4) Investigation regarding Apple's contractual requirements for third-party app developers and marketplaces is ongoing, with potential fines up to 10% of Apple's annual worldwide net sales if a violation is confirmed. Apple has appealed the Article 5(4) decision and believes it complies with the DMA."
+  },
+  {
+    "id": "apple_008",
+    "company": "Apple",
+    "category": "geographic",
+    "question": "What were Apple's net sales in the United States and China individually in fiscal year 2025, and what percentage of total net sales did each represent?",
+    "ground_truth": "In fiscal year 2025, Apple's U.S. net sales were $151.790 billion and China (including Hong Kong and Taiwan) net sales were $64.377 billion, out of total net sales of $416.161 billion. The U.S. accounted for approximately 36.5% of total net sales while China accounted for approximately 15.5%. U.S. net sales grew from $142.196 billion in fiscal year 2024, while China net sales declined from $66.952 billion in fiscal year 2024."
+  },
+  {
+    "id": "walmart_001",
+    "company": "Walmart",
+    "category": "revenue",
+    "question": "What were Walmart's total net sales and total revenues in fiscal year 2026, and how did net sales growth compare to the prior fiscal year?",
+    "ground_truth": "In fiscal year 2026 (ended January 31, 2026), Walmart reported total net sales of $706.4 billion and total revenues of $713.2 billion, the difference consisting of $6.75 billion in membership and other income. Net sales grew $31.9 billion, or 4.7%, compared to fiscal 2025's net sales of $674.5 billion. Growth was driven primarily by positive comparable sales across all U.S. segments and international markets, with increases in average ticket, transactions, and unit volumes, as well as continued eCommerce strength and improved general merchandise sales."
+  },
+  {
+    "id": "walmart_002",
+    "company": "Walmart",
+    "category": "expenses",
+    "question": "What were the primary drivers of Walmart's operating expense increase in fiscal 2026, and how did operating expenses as a percentage of net sales change year over year?",
+    "ground_truth": "In fiscal 2026, Walmart's operating, selling, general and administrative expenses rose to $147.9 billion, and as a percentage of net sales increased 20 basis points to 20.9% compared to 20.7% in fiscal 2025. The increase was driven principally by approximately $0.9 billion in higher self-insured general liability claims expense in the U.S., reflecting rising industry-wide costs to resolve claims, a $0.7 billion non-cash charge related to the modification of certain share-based compensation arrangements at the company's PhonePe subsidiary, and increased depreciation tied to higher capital investments."
+  },
+  {
+    "id": "walmart_003",
+    "company": "Walmart",
+    "category": "segments",
+    "question": "How did each of Walmart's three reportable segments perform in terms of net sales and operating income in fiscal 2026 compared to fiscal 2025?",
+    "ground_truth": "In fiscal 2026, Walmart U.S. generated net sales of $483.0 billion (up 4.4% from $462.4 billion) and operating income of $25.2 billion (up from $23.9 billion). Walmart International reported net sales of $130.4 billion (up 7.0% from $121.9 billion) but operating income declined to $5.1 billion from $5.5 billion, primarily due to the $0.7 billion PhonePe share-based compensation charge. Sam's Club U.S. had net sales of $93.0 billion (up 3.1% from $90.2 billion) with operating income of $2.4 billion, roughly flat with $2.4 billion in fiscal 2025."
+  },
+  {
+    "id": "walmart_004",
+    "company": "Walmart",
+    "category": "cash_flow",
+    "question": "What was Walmart's free cash flow in fiscal 2026, and what drove the year-over-year improvement relative to fiscal 2025?",
+    "ground_truth": "Walmart's free cash flow was $14.9 billion in fiscal 2026, up from $12.7 billion in fiscal 2025. Net cash provided by operating activities increased $5.1 billion to $41.6 billion, driven by higher operating income, lower cash tax payments, and favorable timing of certain payments. Capital expenditures rose $2.9 billion to $26.6 billion to support the company's omnichannel growth strategy, partially offsetting the operating improvement. In comparison, free cash flow had declined in fiscal 2025 to $12.7 billion from $15.1 billion in fiscal 2024, when a $3.2 billion increase in capex outweighed operating gains."
+  },
+  {
+    "id": "walmart_005",
+    "company": "Walmart",
+    "category": "balance_sheet",
+    "question": "What were Walmart's total assets, total long-term debt, cash and cash equivalents, and total shareholders' equity as of January 31, 2026?",
+    "ground_truth": "As of January 31, 2026, Walmart's total assets were $284.7 billion, up from $260.8 billion a year earlier, primarily due to higher property and equipment purchases. Cash and cash equivalents were $10.7 billion. Total long-term debt, including amounts due within one year, stood at $38.2 billion, an increase of $2.2 billion during fiscal 2026 reflecting new debt issuances. Total shareholders' equity was $105.9 billion, of which $99.6 billion was attributable to Walmart shareholders, supported by net income of $21.9 billion that more than offset $7.5 billion in dividends paid and $8.1 billion in share repurchases."
+  },
+  {
+    "id": "walmart_006",
+    "company": "Walmart",
+    "category": "risks",
+    "question": "How does Walmart characterize the risk posed by tariffs and trade policy to its U.S. business, and what is the current scale of its U.S. import exposure?",
+    "ground_truth": "Walmart describes operating in a 'highly dynamic tariff environment' and notes that changes in tariff rates represent a material risk to its financial performance. Less than one-third of what the company sells in the U.S. is imported, with the majority of imports sourced from China, Mexico, Vietnam, India, and Canada. The company experienced incremental import tariff impacts in fiscal 2026 and expects this uncertainty to continue into fiscal 2027. Walmart also noted that the Walmart U.S. and Sam's Club U.S. segments together generated approximately 82% of consolidated net sales in fiscal 2026, making the U.S. business particularly exposed to domestic trade policy changes."
+  },
+  {
+    "id": "walmart_007",
+    "company": "Walmart",
+    "category": "geographic",
+    "question": "How were Walmart International's net sales distributed across its major markets in fiscal 2026, and what role did eCommerce and currency exchange rates play in segment performance?",
+    "ground_truth": "In fiscal 2026, Walmart International's $130.4 billion in net sales were led by Mexico and Central America at $52.5 billion, followed by China at $24.6 billion, Canada at $23.7 billion, and other markets at $29.6 billion. ECommerce was a key growth driver, contributing approximately $35.8 billion in net sales (up from $29.5 billion in fiscal 2025) and accounting for about $6.3 billion of the segment's $8.5 billion year-over-year net sales increase. However, unfavorable currency exchange rate fluctuations reduced reported net sales by $2.8 billion in fiscal 2026, partially offsetting underlying operational growth across international markets."
+  },
+  {
+    "id": "walmart_008",
+    "company": "Walmart",
+    "category": "segments",
+    "question": "What was Sam's Club U.S. operating income excluding fuel in fiscal 2026, how did it compare to fiscal 2025, and what was operating income as a percentage of net sales on that same basis?",
+    "ground_truth": "Sam's Club U.S. operating income excluding fuel was $1.822 billion in fiscal 2026, up modestly from $1.785 billion in fiscal 2025. On an excluding-fuel basis, net sales were $83.7 billion in fiscal 2026 versus $79.8 billion in fiscal 2025, representing growth of 5.0%. Operating income as a percentage of net sales excluding fuel held steady at 2.2% in both fiscal 2026 and fiscal 2025. Walmart discloses this excluding-fuel view because fuel sales carry high price volatility that can distort segment operating margins, making the fuel-excluded figures more useful for assessing underlying membership club performance."
+  },
+  {
+    "id": "amazon_001",
+    "company": "Amazon",
+    "category": "revenue",
+    "question": "What were Amazon's total consolidated net sales in fiscal year 2025, and how did service sales compare to product sales?",
+    "ground_truth": "Amazon reported total consolidated net sales of $716.9 billion in fiscal year 2025, representing 12% growth over the $638.0 billion reported in fiscal year 2024. Net service sales of $420.7 billion significantly outpaced net product sales of $296.3 billion. Changes in foreign exchange rates increased consolidated net sales by $4.4 billion in 2025."
+  },
+  {
+    "id": "amazon_002",
+    "company": "Amazon",
+    "category": "expenses",
+    "question": "How did Amazon's technology and infrastructure costs change in fiscal year 2025, and what drove the increase?",
+    "ground_truth": "Technology and infrastructure costs grew 23% year-over-year to $108.5 billion in fiscal year 2025, up from $88.5 billion in 2024, and rose as a share of net sales from 13.9% to 15.1%. The increase was primarily driven by higher infrastructure spending, including increased depreciation and amortization, as Amazon invested in AWS data center capacity and AI and machine learning initiatives. Foreign exchange rate changes increased these costs by $312 million."
+  },
+  {
+    "id": "amazon_003",
+    "company": "Amazon",
+    "category": "segments",
+    "question": "How did operating income compare across Amazon's three reportable segments in fiscal year 2025, and which segment was most profitable?",
+    "ground_truth": "In fiscal year 2025, AWS generated $45.6 billion in operating income on $128.7 billion in net sales, making it by far the most profitable segment. North America produced $29.6 billion in operating income on $426.3 billion in net sales, while the International segment contributed $4.8 billion in operating income on $161.9 billion in net sales. Consolidated operating income was $80.0 billion in 2025, up from $68.6 billion in 2024."
+  },
+  {
+    "id": "amazon_004",
+    "company": "Amazon",
+    "category": "cash_flow",
+    "question": "What happened to Amazon's free cash flow in fiscal year 2025 despite higher operating cash flows, and what was the primary driver of the change?",
+    "ground_truth": "Amazon's free cash flow declined sharply to $11.2 billion in fiscal year 2025, down from $38.2 billion in 2024, even though operating cash flows rose from $115.9 billion to $139.5 billion over the same period. The primary driver was a surge in capital expenditures: purchases of property and equipment, net of proceeds, increased to $128.3 billion in 2025 from $77.7 billion in 2024, primarily reflecting investments in technology infrastructure to support AWS growth and the fulfillment network."
+  },
+  {
+    "id": "amazon_005",
+    "company": "Amazon",
+    "category": "balance_sheet",
+    "question": "How did Amazon's total assets and total stockholders' equity change between December 31, 2024 and December 31, 2025?",
+    "ground_truth": "Amazon's total assets grew from $624.9 billion at December 31, 2024 to $818.0 billion at December 31, 2025, an increase of approximately $193 billion driven largely by growth in property and equipment, net (from $252.7 billion to $357.0 billion) and other assets. Total stockholders' equity expanded from $286.0 billion to $411.1 billion, fueled by $77.7 billion in net income and $28.3 billion of other comprehensive income, the latter primarily reflecting unrealized gains on Anthropic convertible note investments."
+  },
+  {
+    "id": "amazon_006",
+    "company": "Amazon",
+    "category": "risks",
+    "question": "What were the most significant legal and regulatory charges that affected Amazon's operating results in fiscal year 2025, and how were they classified?",
+    "ground_truth": "In fiscal year 2025, Amazon recorded $2.5 billion in Q3 related to a lawsuit settlement with the Federal Trade Commission, recognized in 'Other operating expense (income), net' and charged to the North America segment. The company also recognized approximately $2.7 billion in estimated severance costs related to planned role eliminations across all segments, recorded primarily in 'Technology and infrastructure,' 'Fulfillment,' and 'Sales and marketing.' Additionally, Q4 2025 included $1.1 billion for resolution of tax disputes tied to the Italy stores business and a lawsuit settlement, primarily impacting the International segment. These items collectively drove 'Other operating expense (income), net' from $763 million in 2024 to $4.6 billion in 2025."
+  },
+  {
+    "id": "amazon_007",
+    "company": "Amazon",
+    "category": "geographic",
+    "question": "What were Amazon's net sales attributable to the United States and its three largest individual international markets in fiscal year 2025?",
+    "ground_truth": "In fiscal year 2025, the United States accounted for $489.7 billion of Amazon's $716.9 billion in consolidated net sales. Among the three largest individual international markets, Germany contributed $45.9 billion, the United Kingdom contributed $43.2 billion, and Japan contributed $30.7 billion. The remaining markets collectively contributed $107.5 billion, with the International segment overall representing 23% of consolidated revenue."
+  },
+  {
+    "id": "amazon_008",
+    "company": "Amazon",
+    "category": "segments",
+    "question": "What were the total net additions to property and equipment for the AWS segment in fiscal year 2025, and how did this compare to the North America and International segments?",
+    "ground_truth": "AWS recorded $96.5 billion in total net additions to property and equipment in fiscal year 2025, representing the vast majority of Amazon's consolidated $142.4 billion in net additions for the year. By comparison, the North America segment added $35.9 billion and the International segment added $7.6 billion. This concentration reflects Amazon's massive ongoing infrastructure buildout to support AWS business growth, and resulted in AWS segment property and equipment, net reaching $190.1 billion as of December 31, 2025, up from $110.7 billion a year earlier."
+  },
+  {
+    "id": "meta_001",
+    "company": "Meta",
+    "category": "revenue",
+    "question": "How much total revenue did Meta generate in fiscal year 2025, and what drove the year-over-year growth?",
+    "ground_truth": "Meta generated total revenue of $200.97 billion in fiscal year 2025, a 22% increase from $164.50 billion in 2024. Nearly all of the growth came from advertising revenue, which rose 22% to $196.18 billion, driven by a 12% increase in ad impressions delivered and a 9% increase in average price per ad. Reality Labs contributed $2.21 billion in revenue, up just 3% from 2024."
+  },
+  {
+    "id": "meta_002",
+    "company": "Meta",
+    "category": "expenses",
+    "question": "How did Meta's research and development expenses change in 2025 compared to 2024, and what were the primary drivers?",
+    "ground_truth": "Research and development expenses increased $13.50 billion, or 31%, to $57.37 billion in fiscal year 2025 from $43.87 billion in 2024. The increase was primarily driven by higher employee compensation \u2014 headcount in engineering and technical functions grew 8% year-over-year \u2014 as well as increased share-based compensation expense and higher infrastructure costs tied to AI initiatives. R&D represented 29% of total revenue in 2025."
+  },
+  {
+    "id": "meta_003",
+    "company": "Meta",
+    "category": "segments",
+    "question": "What were the operating income and operating margin for each of Meta's two reportable segments in fiscal year 2025?",
+    "ground_truth": "Meta's Family of Apps segment generated income from operations of $102.47 billion in 2025, an 18% increase from $87.11 billion in 2024, with an operating margin of 52%. The Reality Labs segment reported a loss from operations of $19.19 billion in 2025, an 8% increase in losses from $17.73 billion in 2024, representing an operating margin of negative 870%. Meta noted that RL losses reduced overall 2025 operating profit by approximately $19.19 billion."
+  },
+  {
+    "id": "meta_004",
+    "company": "Meta",
+    "category": "cash_flow",
+    "question": "What was Meta's free cash flow in fiscal year 2025, and how did it compare to the prior year?",
+    "ground_truth": "Meta's free cash flow was $43.59 billion in fiscal year 2025, a decrease from $52.10 billion in 2024. While operating cash flow grew substantially to $115.80 billion from $91.33 billion, this was more than offset by a sharp increase in capital expenditures. Purchases of property and equipment totaled $69.69 billion in 2025 versus $37.26 billion in 2024, reflecting accelerated investment in servers, data centers, and network infrastructure to support AI initiatives."
+  },
+  {
+    "id": "meta_005",
+    "company": "Meta",
+    "category": "balance_sheet",
+    "question": "What was Meta's total debt and liquidity position as of December 31, 2025, and what changed significantly during the year?",
+    "ground_truth": "As of December 31, 2025, Meta held $81.59 billion in cash, cash equivalents, and marketable securities, up $3.78 billion from year-end 2024. Long-term debt increased to $58.74 billion from $28.83 billion, following the issuance of $30.0 billion in fixed-rate senior unsecured notes in November 2025 across six series maturing from 2030 through 2065. Total assets were $366.02 billion and total stockholders' equity was $217.24 billion at year-end 2025."
+  },
+  {
+    "id": "meta_006",
+    "company": "Meta",
+    "category": "risks",
+    "question": "What major regulatory and tax enforcement actions created financial risk for Meta in 2025?",
+    "ground_truth": "Meta faced several significant enforcement actions in 2025. In April 2025, the European Commission fined Meta \u20ac200 million for its 'subscription for no ads' model's non-compliance with the Digital Markets Act. The Irish Data Protection Commission had previously issued a \u20ac1.2 billion fine over data transfer practices, which Meta is appealing. On the tax front, the IRS issued a Statutory Notice of Deficiency in September 2025 asserting $15.89 billion in additional taxes, plus interest and penalties, for the 2017\u20132019 tax years related to transfer pricing with foreign subsidiaries. Additionally, the One Big Beautiful Bill Act enacted in July 2025 caused Meta to record a $15.93 billion charge, primarily a valuation allowance against U.S. federal deferred tax assets, raising the 2025 effective tax rate to 30%."
+  },
+  {
+    "id": "meta_007",
+    "company": "Meta",
+    "category": "geographic",
+    "question": "How did Meta's revenue break down by geographic region in fiscal year 2025, and which region grew the fastest?",
+    "ground_truth": "In fiscal year 2025, Meta's revenue by customer address was: United States and Canada at $78.87 billion (21% growth), Asia-Pacific at $53.82 billion (20% growth), Europe at $46.57 billion (24% growth), and Rest of World at $21.71 billion (27% growth). Rest of World had the fastest growth rate at 27%. The United States alone contributed $74.78 billion. Meta noted that US & Canada and Europe carry higher monetization rates, while Asia-Pacific drives the majority of ad impression volume growth."
+  },
+  {
+    "id": "meta_008",
+    "company": "Meta",
+    "category": "segments",
+    "question": "What was the employee compensation expense specifically attributable to the Reality Labs segment in fiscal year 2025, and how did it compare to the Family of Apps segment?",
+    "ground_truth": "According to the segment detail table in Note 15, Reality Labs employee compensation was $10.759 billion in fiscal year 2025, up from $10.211 billion in 2024, a roughly 5% increase. By contrast, Family of Apps employee compensation was $39.943 billion in 2025, up from $31.116 billion in 2024, a 28% increase. Total company-wide employee compensation across both segments was $50.702 billion in 2025. Despite RL generating only $2.21 billion in revenue, its employee compensation alone exceeded its revenue by nearly five times, underscoring the segment's heavy investment posture."
+  },
+  {
+    "id": "exxonmobil_001",
+    "company": "ExxonMobil",
+    "category": "revenue",
+    "question": "How did ExxonMobil's total sales and other operating revenue change from 2023 to 2025, and what were the primary drivers of any decline in 2025?",
+    "ground_truth": "ExxonMobil's sales and other operating revenue declined to $323,905 million in fiscal year 2025 from $339,247 million in 2024 and $334,697 million in 2023. The 2025 decrease of approximately $15.3 billion versus 2024 was primarily driven by lower crude oil price realizations, as record global demand was more than offset by increased industry supply pushing prices down. Total revenues and other income, including income from equity affiliates of $5,064 million and other income of $3,269 million, were $332,238 million in 2025."
+  },
+  {
+    "id": "exxonmobil_002",
+    "company": "ExxonMobil",
+    "category": "expenses",
+    "question": "What were ExxonMobil's largest cost line items on the income statement in fiscal year 2025, and how did crude oil and product purchases compare to 2024?",
+    "ground_truth": "ExxonMobil's single largest expense in 2025 was crude oil and product purchases at $184,248 million, down from $199,454 million in 2024, reflecting lower commodity prices. Production and manufacturing expenses rose to $42,424 million from $39,609 million, while depreciation and depletion increased to $25,993 million from $23,442 million on higher production volumes. Total costs and other deductions were $290,970 million in 2025 compared to $300,712 million in 2024, with total taxes on the income statement\u2014income taxes plus other taxes and duties\u2014amounting to $40,434 million in 2025."
+  },
+  {
+    "id": "exxonmobil_003",
+    "company": "ExxonMobil",
+    "category": "segments",
+    "question": "How did each of ExxonMobil's four reportable business segments perform in fiscal year 2025 compared to 2024, and which segment showed the largest absolute improvement?",
+    "ground_truth": "Upstream earnings fell to $21,354 million in 2025 from $25,390 million in 2024, hurt by lower crude price realizations that reduced earnings by approximately $6.1 billion. Energy Products was the standout improver, with earnings rising to $7,423 million from $4,033 million on stronger refining margins driven by record demand and supply disruptions. Chemical Products dropped sharply to $800 million from $2,577 million as global oversupply kept margins at bottom-of-cycle levels. Specialty Products was roughly flat at $2,857 million versus $3,052 million, supported by strong lubricant market positions."
+  },
+  {
+    "id": "exxonmobil_004",
+    "company": "ExxonMobil",
+    "category": "cash_flow",
+    "question": "How much cash did ExxonMobil generate from operating activities in fiscal year 2025, and what were the primary uses of that cash during the year?",
+    "ground_truth": "ExxonMobil generated $51,970 million in net cash from operating activities in fiscal year 2025, down from $55,022 million in 2024. The primary uses of cash were $28,358 million in additions to property, plant, and equipment; $20,273 million for repurchases of common stock; and $17,231 million in dividends to shareholders. As a result of these outflows exceeding operating cash generation, total cash and cash equivalents fell by $12,506 million to $10,681 million at year-end 2025."
+  },
+  {
+    "id": "exxonmobil_005",
+    "company": "ExxonMobil",
+    "category": "balance_sheet",
+    "question": "What was ExxonMobil's debt structure and equity position at December 31, 2025, and how did leverage ratios change from the prior year?",
+    "ground_truth": "At December 31, 2025, ExxonMobil's total debt was $43,537 million, consisting of $34,241 million in long-term debt and $9,296 million in notes and loans payable. Total assets were $448,980 million and ExxonMobil's share of equity was $259,386 million. The debt-to-capital ratio increased to 14.0% from 13.4% in 2024, and the net debt-to-capital ratio rose to 11.0% from 6.5%, reflecting the $12.5 billion drawdown in cash and cash equivalents during 2025 used to fund shareholder returns and capital investment."
+  },
+  {
+    "id": "exxonmobil_006",
+    "company": "ExxonMobil",
+    "category": "risks",
+    "question": "What are the key supply, demand, and geopolitical risks that ExxonMobil has identified as potentially most damaging to its near-term earnings and cash flows?",
+    "ground_truth": "ExxonMobil's most fundamental risk is commodity price volatility: material crude oil price declines hurt the Upstream segment, while price increases can compress margins in Energy Products and Chemical Products. A specific near-term geopolitical risk is possible disruption of Kazakhstan crude exports through the Caspian Pipeline Consortium, which traverses Russia; such disruption could eliminate approximately $1.1 billion in after-tax annual earnings and roughly 320 thousand oil-equivalent barrels per day of production. The company also identifies economic downturns reducing energy demand, escalating trade tariffs, cybersecurity threats from state-sponsored actors, and government regulatory actions restricting production as material risks."
+  },
+  {
+    "id": "exxonmobil_007",
+    "company": "ExxonMobil",
+    "category": "geographic",
+    "question": "How was ExxonMobil's sales and other operating revenue split between U.S. and non-U.S. operations in fiscal year 2025, and what was the largest single non-U.S. country revenue source disclosed?",
+    "ground_truth": "In fiscal year 2025, ExxonMobil generated $137,639 million in revenue from U.S. operations and $186,266 million from non-U.S. operations, totaling $323,905 million worldwide. Non-U.S. revenue represented approximately 57.5 percent of the total and declined by about $14.3 billion from $200,590 million in 2024, largely reflecting lower international commodity prices. Canada was the largest single disclosed non-U.S. revenue source at $27,363 million in 2025, down from $29,746 million in 2024."
+  },
+  {
+    "id": "exxonmobil_008",
+    "company": "ExxonMobil",
+    "category": "segments",
+    "question": "What was the net book value of ExxonMobil's Upstream property, plant, and equipment at December 31, 2025, what was the gross cost, and what share of total company net PP&E did the Upstream segment represent?",
+    "ground_truth": "At December 31, 2025, ExxonMobil's Upstream segment had gross property, plant, and equipment of $436,018 million and accumulated depreciation and depletion of approximately $207,783 million, resulting in a net book value of $228,235 million. This Upstream net PP&E represented approximately 76 percent of the company's total net PP&E of $299,373 million, underscoring the capital intensity of the exploration and production business. For comparison, at December 31, 2024, the Upstream segment's gross cost was $423,038 million with a net value of $226,021 million."
+  },
+  {
+    "id": "jpmorgan_chase_001",
+    "company": "JPMorgan Chase",
+    "category": "revenue",
+    "question": "What was JPMorgan Chase's total net revenue in fiscal year 2025, and how did net interest income and noninterest revenue each contribute to the result?",
+    "ground_truth": "JPMorgan Chase reported total net revenue of $182.4 billion in fiscal year 2025, up 3% from $177.6 billion in 2024. Net interest income was $95.4 billion, up 3%, driven by higher Markets NII, higher revolving balances in Card Services, and higher wholesale deposit balances, partially offset by deposit margin compression and the impact of lower rates. Noninterest revenue was $87.0 billion, up 2%, reflecting higher Markets noninterest revenue, higher asset management fees, and higher investment banking fees, largely offset by the absence of the $7.9 billion Visa shares net gain recorded in the second quarter of 2024."
+  },
+  {
+    "id": "jpmorgan_chase_002",
+    "company": "JPMorgan Chase",
+    "category": "expenses",
+    "question": "How did JPMorgan Chase's total noninterest expense change in fiscal year 2025, and what were the primary drivers of the increase?",
+    "ground_truth": "Total noninterest expense rose 4% to $95.6 billion in fiscal year 2025, compared with $91.8 billion in 2024. The primary drivers were higher compensation expense of $54.5 billion, up from $51.4 billion, reflecting growth in front-office employees and higher revenue-related compensation, along with higher brokerage expense, auto lease depreciation, technology investments, and occupancy costs related to the new headquarters and branch additions. These increases were partially offset by FDIC special assessment accrual releases of $763 million in 2025 versus a $725 million accrual increase in the prior year, and the absence of a $1.0 billion Visa shares contribution to the JPMorgan Chase Foundation recorded in 2024."
+  },
+  {
+    "id": "jpmorgan_chase_003",
+    "company": "JPMorgan Chase",
+    "category": "segments",
+    "question": "How did Asset & Wealth Management perform in fiscal year 2025, and what drove growth in its assets under management?",
+    "ground_truth": "AWM reported net income of $6.5 billion in fiscal year 2025, up 20% from $5.4 billion in 2024, with total net revenue of $24.1 billion, up 12%, and a return on equity of 40%. Assets under management rose 18% to $4.8 trillion at December 31, 2025, and total client assets reached $7.1 trillion, up 20%, driven by higher market levels and continued net inflows across liquidity, fixed income, equity, and multi-asset products. Asset Management revenue was $11.7 billion, up 15%, reflecting strong net inflows and higher average market levels, while Global Private Bank revenue was $12.4 billion, up 9%, driven by higher management fees and higher net interest income from growth in average loans and deposits."
+  },
+  {
+    "id": "jpmorgan_chase_004",
+    "company": "JPMorgan Chase",
+    "category": "cash_flow",
+    "question": "What were JPMorgan Chase's net cash flows from operating, investing, and financing activities in fiscal year 2025, and what were the primary drivers in each category?",
+    "ground_truth": "In fiscal year 2025, JPMorgan Chase used $147.8 billion in operating activities, driven by higher trading assets, higher securities borrowed, and net originations and purchases of loans held-for-sale, partially offset by net income and higher trading liabilities. Investing activities used $265.6 billion, primarily from net loan originations, net purchases of investment securities, and higher securities purchased under resale agreements. Financing activities provided $269.5 billion, reflecting higher deposits, higher securities loaned or sold under repurchase agreements, and net long- and short-term borrowings, partially offset by $31.6 billion of common share repurchases and dividend payments on common and preferred stock. In aggregate, cash and deposits with banks decreased by $126.0 billion during fiscal year 2025."
+  },
+  {
+    "id": "jpmorgan_chase_005",
+    "company": "JPMorgan Chase",
+    "category": "balance_sheet",
+    "question": "What were JPMorgan Chase's total assets, total loans, and total deposits as of December 31, 2025, and how did each compare to the prior year-end?",
+    "ground_truth": "As of December 31, 2025, JPMorgan Chase had total assets of $4.4 trillion ($4,424.9 billion), up 11% from $4.0 trillion at December 31, 2024. Total loans were $1,493.4 billion, up 11% from $1,348.0 billion, driven by higher wholesale loans in CIB Markets reflecting client demand, higher securities-based lending in AWM, and higher Card Services balances from new account growth and higher revolving balances. Total deposits were $2,559.3 billion, up 6% from $2,406.0 billion, with increases across CIB from client-driven Payments and Securities Services inflows, CCB from new accounts, and AWM from growth in both new and existing accounts."
+  },
+  {
+    "id": "jpmorgan_chase_006",
+    "company": "JPMorgan Chase",
+    "category": "risks",
+    "question": "What cybersecurity risks does JPMorgan Chase identify as most significant in its 2025 10-K, and what factors could intensify those risks going forward?",
+    "ground_truth": "JPMorgan Chase's 2025 10-K identifies cyber attacks as a material risk, noting that the firm cannot guarantee detection or prevention of all threats because attack techniques evolve rapidly, threat actors can establish undetected network footholds, and the firm lacks control over the cybersecurity of the many third parties with which it does business. Risk intensification factors specifically cited include heightened cyber attack volumes during periods of elevated geopolitical tensions, advances in AI and quantum computing that could enable more sophisticated social engineering attacks and nullify existing cryptographic protections, and the broad interconnectivity among financial institutions that means one entity's disruption can cascade industry-wide. A successful breach could result in misappropriation of confidential information, financial losses, litigation, regulatory penalties, and significant reputational harm."
+  },
+  {
+    "id": "jpmorgan_chase_007",
+    "company": "JPMorgan Chase",
+    "category": "geographic",
+    "question": "How was JPMorgan Chase's Commercial & Investment Bank net revenue distributed across geographies in fiscal year 2025, and how did international regions compare to the prior year?",
+    "ground_truth": "In fiscal year 2025, CIB's total net revenue of $78.5 billion was predominantly generated in North America at $47.9 billion, up from $43.6 billion in 2024. International regions collectively contributed $30.5 billion: Europe/Middle East/Africa was the largest at $17.2 billion (up from $15.2 billion in 2024), followed by Asia-Pacific at $10.7 billion (up from $8.9 billion), and Latin America/Caribbean at $2.6 billion (up from $2.4 billion). All international regions grew year-over-year, reflecting higher Markets activity and increased client demand globally."
+  },
+  {
+    "id": "jpmorgan_chase_008",
+    "company": "JPMorgan Chase",
+    "category": "segments",
+    "question": "What was JPMorgan Chase's Equity Markets revenue within the Commercial & Investment Bank for fiscal year 2025, and how did it compare to Fixed Income Markets revenue for the same period?",
+    "ground_truth": "Equity Markets revenue in CIB was $13.3 billion in fiscal year 2025, up 33% from $9.9 billion in 2024, driven by higher revenue across products, particularly in Equity Derivatives. Fixed Income Markets revenue was $22.5 billion in 2025, up 12% from $20.1 billion in 2024, predominantly driven by higher revenue in Rates, Currencies & Emerging Markets, Commodities, and Securitized Products, partially offset by lower Credit revenue. Combined total Markets revenue was $35.8 billion in 2025, up 19% from $30.0 billion in 2024, with only two loss days recorded during the full year."
+  }
+]
