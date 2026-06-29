@@ -46,7 +46,7 @@
     "company": "Apple",
     "category": "risks",
     "question": "What specific legal and regulatory risks related to the European Union's Digital Markets Act does Apple disclose, including any financial penalties already imposed?",
-    "ground_truth": "Apple discloses that on April 23, 2025, the European Commission fined the company \u20ac500 million in its Article 5(4) Investigation related to how developers may communicate offers to end users and conclude contracts outside the App Store, and issued a cease and desist order. An additional Article 6(4) Investigation regarding Apple's contractual requirements for third-party app developers and marketplaces is ongoing, with potential fines up to 10% of Apple's annual worldwide net sales if a violation is confirmed. Apple has appealed the Article 5(4) decision and believes it complies with the DMA."
+    "ground_truth": "Apple discloses that on April 23, 2025, the European Commission fined the company €500 million in its Article 5(4) Investigation related to how developers may communicate offers to end users and conclude contracts outside the App Store, and issued a cease and desist order. An additional Article 6(4) Investigation regarding Apple's contractual requirements for third-party app developers and marketplaces is ongoing, with potential fines up to 10% of Apple's annual worldwide net sales if a violation is confirmed. Apple has appealed the Article 5(4) decision and believes it complies with the DMA."
   },
   {
     "id": "apple_008",
@@ -179,7 +179,7 @@
     "company": "Meta",
     "category": "expenses",
     "question": "How did Meta's research and development expenses change in 2025 compared to 2024, and what were the primary drivers?",
-    "ground_truth": "Research and development expenses increased $13.50 billion, or 31%, to $57.37 billion in fiscal year 2025 from $43.87 billion in 2024. The increase was primarily driven by higher employee compensation \u2014 headcount in engineering and technical functions grew 8% year-over-year \u2014 as well as increased share-based compensation expense and higher infrastructure costs tied to AI initiatives. R&D represented 29% of total revenue in 2025."
+    "ground_truth": "Research and development expenses increased $13.50 billion, or 31%, to $57.37 billion in fiscal year 2025 from $43.87 billion in 2024. The increase was primarily driven by higher employee compensation — headcount in engineering and technical functions grew 8% year-over-year — as well as increased share-based compensation expense and higher infrastructure costs tied to AI initiatives. R&D represented 29% of total revenue in 2025."
   },
   {
     "id": "meta_003",
@@ -207,7 +207,7 @@
     "company": "Meta",
     "category": "risks",
     "question": "What major regulatory and tax enforcement actions created financial risk for Meta in 2025?",
-    "ground_truth": "Meta faced several significant enforcement actions in 2025. In April 2025, the European Commission fined Meta \u20ac200 million for its 'subscription for no ads' model's non-compliance with the Digital Markets Act. The Irish Data Protection Commission had previously issued a \u20ac1.2 billion fine over data transfer practices, which Meta is appealing. On the tax front, the IRS issued a Statutory Notice of Deficiency in September 2025 asserting $15.89 billion in additional taxes, plus interest and penalties, for the 2017\u20132019 tax years related to transfer pricing with foreign subsidiaries. Additionally, the One Big Beautiful Bill Act enacted in July 2025 caused Meta to record a $15.93 billion charge, primarily a valuation allowance against U.S. federal deferred tax assets, raising the 2025 effective tax rate to 30%."
+    "ground_truth": "Meta faced several significant enforcement actions in 2025. In April 2025, the European Commission fined Meta €200 million for its 'subscription for no ads' model's non-compliance with the Digital Markets Act. The Irish Data Protection Commission had previously issued a €1.2 billion fine over data transfer practices, which Meta is appealing. On the tax front, the IRS issued a Statutory Notice of Deficiency in September 2025 asserting $15.89 billion in additional taxes, plus interest and penalties, for the 2017–2019 tax years related to transfer pricing with foreign subsidiaries. Additionally, the One Big Beautiful Bill Act enacted in July 2025 caused Meta to record a $15.93 billion charge, primarily a valuation allowance against U.S. federal deferred tax assets, raising the 2025 effective tax rate to 30%."
   },
   {
     "id": "meta_007",
@@ -235,7 +235,7 @@
     "company": "ExxonMobil",
     "category": "expenses",
     "question": "What were ExxonMobil's largest cost line items on the income statement in fiscal year 2025, and how did crude oil and product purchases compare to 2024?",
-    "ground_truth": "ExxonMobil's single largest expense in 2025 was crude oil and product purchases at $184,248 million, down from $199,454 million in 2024, reflecting lower commodity prices. Production and manufacturing expenses rose to $42,424 million from $39,609 million, while depreciation and depletion increased to $25,993 million from $23,442 million on higher production volumes. Total costs and other deductions were $290,970 million in 2025 compared to $300,712 million in 2024, with total taxes on the income statement\u2014income taxes plus other taxes and duties\u2014amounting to $40,434 million in 2025."
+    "ground_truth": "ExxonMobil's single largest expense in 2025 was crude oil and product purchases at $184,248 million, down from $199,454 million in 2024, reflecting lower commodity prices. Production and manufacturing expenses rose to $42,424 million from $39,609 million, while depreciation and depletion increased to $25,993 million from $23,442 million on higher production volumes. Total costs and other deductions were $290,970 million in 2025 compared to $300,712 million in 2024, with total taxes on the income statement—income taxes plus other taxes and duties—amounting to $40,434 million in 2025."
   },
   {
     "id": "exxonmobil_003",

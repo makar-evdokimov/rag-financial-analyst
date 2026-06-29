@@ -12,3 +12,7 @@ streamlit>=1.35
 
 # Utilities
 python-dotenv>=1.0
+
+# Eval harness (v2)
+ragas>=0.1,<0.2
+datasets>=2.14

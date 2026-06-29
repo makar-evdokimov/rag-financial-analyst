@@ -4,6 +4,8 @@ A Streamlit application that lets you upload 10-K annual report filings, ask que
 
 Built to demonstrate end-to-end RAG (Retrieval-Augmented Generation) pipeline engineering, from PDF ingestion to production-ready Streamlit UI.
 
+**Status:** v1 is complete and working. v2 is in active development — see [roadmap](#v2-roadmap) below.
+
 ![App screenshot](docs/screenshot.png)
 <!-- Replace with actual screenshot after first run -->
 
@@ -61,6 +63,11 @@ rag-financial-analyst/
 │   ├── ingest.py           ← PDF → chunks → FAISS index
 │   ├── retriever.py        ← query → top-k chunks
 │   └── chain.py            ← prompt + LLM call → grounded answer
+├── eval/                   ← v2: RAGAS evaluation harness
+│   ├── qa_pairs.json       ← benchmark QA dataset (63 questions, 6 companies)
+│   ├── generate_ground_truth.py  ← retrieves chunks + writes prompts for external LLM
+│   ├── run_eval.py         ← runs pipeline + scores with RAGAS metrics
+│   └── results/            ← per-run JSON results (gitignored)
 ├── data/
 │   ├── reports/            ← PDF files (gitignored)
 │   └── indexes/            ← FAISS indexes (gitignored)
@@ -155,6 +162,32 @@ Both table parsing and semantic mismatch primarily affect quantitative queries (
 ## Notebook walkthrough
 
 `notebooks/demo.ipynb` contains a step-by-step walkthrough of the full pipeline with real output — PDF extraction, chunking statistics, FAISS index construction, and manual retrieval tests. Useful for understanding the engineering decisions made in each module.
+
+---
+
+## v2 Roadmap
+
+The v1 limitations above are real and measurable. Rather than guess at fixes, v2 starts by building an evaluation harness to get hard numbers, then improves one thing at a time and re-measures.
+
+### Step 1 — Evaluation harness (in progress)
+A benchmark of ~63 question-answer pairs across six companies from different industries: **Apple, Amazon, Meta, ExxonMobil, Walmart, JPMorgan Chase**. Questions are designed to stress-test the known weak points — terminology mismatches, multi-page synthesis, figures buried in footnotes, and questions the system should decline to answer.
+
+Scored with [RAGAS](https://github.com/explodinggradients/ragas) metrics:
+| Metric | What it measures |
+|---|---|
+| Faithfulness | Does the answer stay within what the retrieved passages actually say? |
+| Answer relevancy | Does the answer address the question? |
+| Context precision | Are the retrieved chunks relevant to the question? |
+| Context recall | Did retrieval find all the chunks needed to answer? |
+
+### Step 2 — Hybrid retrieval
+Add BM25 keyword search alongside the existing vector search, combined via LangChain's `EnsembleRetriever`. BM25 is strong on exact financial terms ("net sales", "proved reserves") that vector search can miss due to vocabulary mismatch.
+
+### Step 3 — Domain-specific embeddings
+Fine-tune an embedding model on financial QA pairs using contrastive loss (PyTorch). Goal: teach the model that "revenue" and "net sales" are the same thing in this context — something `all-MiniLM-L6-v2` doesn't know.
+
+### Step 4 — AWS deployment
+Move PDF storage to S3, run fine-tuning as a SageMaker Training Job, and add a FastAPI serving layer behind the Streamlit UI.
 
 ---
 

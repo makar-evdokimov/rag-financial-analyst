@@ -19,6 +19,10 @@ venv/
 .venv/
 env/
 
+# Eval artifacts (generated, not source)
+eval/results/*.json
+eval/ground_truth_prompts.txt
+
 # OS files
 .DS_Store
 Thumbs.db

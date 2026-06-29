@@ -106,7 +106,7 @@ def _call_claude(company: str, text: str) -> list[dict]:
     )
     try:
         result = subprocess.run(
-            ["claude", "-p"],
+            ["claude", "--model", "claude-sonnet-4-6", "-p"],
             input=prompt,
             capture_output=True,
             encoding="utf-8",
@@ -215,7 +215,7 @@ def run(companies: list[str], reports_dir: Path) -> None:
         print()
 
     with open(QA_PAIRS_PATH, "w") as f:
-        json.dump(all_pairs, f, indent=2)
+        json.dump(all_pairs, f, indent=2, ensure_ascii=False)
 
     print(f"Wrote {len(all_pairs)} total pairs to {QA_PAIRS_PATH}")
     print("Next: verify each ground_truth against the actual 10-K, then run:")

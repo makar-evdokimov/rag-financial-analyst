@@ -41,7 +41,7 @@ def rewrite_query_for_retrieval(natural_query: str) -> str:
         f"Question: {natural_query}\nSearch query:"
     )
     result = subprocess.run(
-        ["claude", "-p"],
+        ["claude", "--model", "claude-haiku-4-5-20251001", "-p"],
         input=prompt,
         capture_output=True,
         encoding="utf-8",
@@ -97,7 +97,7 @@ Question: {query}
 Please answer based only on the passages above, citing sources."""
 
     result = subprocess.run(
-        ["claude", "-p"],
+        ["claude", "--model", "claude-haiku-4-5-20251001", "-p"],
         input=f"{SYSTEM_PROMPT}\n\n{user_message}",
         capture_output=True,
         encoding="utf-8",
@@ -139,7 +139,7 @@ Question: {query}
 Please compare the companies on this question, with a clear section for each company. Cite sources using [Source N] notation."""
 
     result = subprocess.run(
-        ["claude", "-p"],
+        ["claude", "--model", "claude-haiku-4-5-20251001", "-p"],
         input=f"{SYSTEM_PROMPT}\n\n{user_message}",
         capture_output=True,
         encoding="utf-8",
