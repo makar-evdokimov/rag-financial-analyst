@@ -174,6 +174,13 @@ def run_rag_pipeline(pairs: list[dict], model) -> list[dict]:
                 "question": question,
                 "answer": answer,
                 "contexts": [doc.page_content for doc in chunks],
+                "context_meta": [
+                    {
+                        "page": doc.metadata.get("page"),
+                        "l2_distance": round(float(doc.metadata.get("score", 0.0)), 4),
+                    }
+                    for doc in chunks
+                ],
                 "ground_truths": [pair["ground_truth"]],
             })
         except FileNotFoundError:
@@ -242,6 +249,17 @@ def run_eval(output_name: str | None = None) -> None:
             "id": rows[i]["id"],
             "company": rows[i]["company"],
             "category": rows[i]["category"],
+            "question": rows[i]["question"],
+            "answer": rows[i]["answer"],
+            "contexts": [
+                {
+                    "page": rows[i]["context_meta"][j]["page"],
+                    "l2_distance": rows[i]["context_meta"][j]["l2_distance"],
+                    "text": rows[i]["contexts"][j],
+                }
+                for j in range(len(rows[i]["contexts"]))
+            ],
+            "ground_truth": rows[i]["ground_truths"][0],
             **{m: round(float(scores_df.iloc[i][m]), 4) for m in METRIC_NAMES},
         }
         for i in range(len(rows))
