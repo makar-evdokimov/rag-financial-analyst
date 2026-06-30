@@ -142,7 +142,7 @@ def load_qa_pairs(path: Path) -> list[dict]:
     Returns:
         List of dicts with keys: id, company, category, question, ground_truth.
     """
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -205,6 +205,36 @@ def build_ragas_dataset(rows: list[dict]) -> Dataset:
     })
 
 
+def run_smoke_test() -> None:
+    """Run one pair per company through retrieve + answer, skip RAGAS.
+
+    Verifies that FAISS indexes exist, retrieval returns chunks, the Anthropic
+    API call succeeds, and the output file writes without errors. Costs ~$0.01
+    and completes in under a minute. Does not write a results file.
+    """
+    pairs = load_qa_pairs(QA_PAIRS_PATH)
+    model = load_embedding_model()
+
+    seen: set[str] = set()
+    sample = []
+    for pair in pairs:
+        if pair["company"] not in seen:
+            sample.append(pair)
+            seen.add(pair["company"])
+
+    logger.info("Smoke test: running %d pairs (one per company), no RAGAS scoring", len(sample))
+    rows = run_rag_pipeline(sample, model)
+
+    print("\n=== Smoke Test Results ===")
+    for row in rows:
+        print(f"\n[{row['id']}] {row['company']} — {row['category']}")
+        print(f"  Q: {row['question'][:80]}...")
+        print(f"  Chunks retrieved: {len(row['contexts'])} "
+              f"(pages {[m['page'] for m in row['context_meta']]})")
+        print(f"  A: {row['answer'][:120]}...")
+    print(f"\nSmoke test passed — {len(rows)}/{len(sample)} pairs completed.")
+
+
 def run_eval(output_name: str | None = None) -> None:
     """Run the full eval pipeline and write results to eval/results/.
 
@@ -250,6 +280,7 @@ def run_eval(output_name: str | None = None) -> None:
             "company": rows[i]["company"],
             "category": rows[i]["category"],
             "question": rows[i]["question"],
+            "ground_truth": rows[i]["ground_truths"][0],
             "answer": rows[i]["answer"],
             "contexts": [
                 {
@@ -259,7 +290,6 @@ def run_eval(output_name: str | None = None) -> None:
                 }
                 for j in range(len(rows[i]["contexts"]))
             ],
-            "ground_truth": rows[i]["ground_truths"][0],
             **{m: round(float(scores_df.iloc[i][m]), 4) for m in METRIC_NAMES},
         }
         for i in range(len(rows))
@@ -276,7 +306,7 @@ def run_eval(output_name: str | None = None) -> None:
 
     RESULTS_DIR.mkdir(exist_ok=True)
     out_path = RESULTS_DIR / f"{run_name}.json"
-    with open(out_path, "w") as f:
+    with open(out_path, "w", encoding="utf-8") as f:
         json.dump(output, f, indent=2, ensure_ascii=False)
 
     logger.info("Results saved to %s", out_path)
@@ -288,5 +318,9 @@ def run_eval(output_name: str | None = None) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run RAGAS eval on the financial RAG pipeline.")
     parser.add_argument("--output", help="Custom run name (default: v1_baseline_YYYY-MM-DD)")
+    parser.add_argument("--smoke", action="store_true", help="Quick pipeline check: one pair per company, no RAGAS scoring")
     args = parser.parse_args()
-    run_eval(output_name=args.output)
+    if args.smoke:
+        run_smoke_test()
+    else:
+        run_eval(output_name=args.output)

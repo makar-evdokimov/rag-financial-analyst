@@ -41,11 +41,59 @@ def load_embedding_model() -> SentenceTransformer:
     """
     return SentenceTransformer(EMBEDDING_MODEL_NAME)
 
-def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
-    """Extract text from each page of a PDF as LangChain Documents.
+def _serialize_table(table: list[list]) -> str:
+    """Convert a pdfplumber table (list of lists) to row-per-line text.
 
-    Pages with fewer than 100 characters are skipped (covers, blank pages).
-    Each Document carries metadata identifying its source for later citation.
+    The first row is treated as column headers and prepended to each
+    subsequent row's values so the embedding captures column context.
+    Example output line: "2025: $416,161 | 2024: $391,035 | 2023: $383,285"
+
+    Args:
+        table: Raw table from pdfplumber table.extract() — list of rows,
+               each row a list of cell strings or None.
+
+    Returns:
+        Newline-separated string, one data row per line. Empty string if
+        the table has fewer than two non-empty rows.
+    """
+    if not table:
+        return ""
+
+    rows = [
+        [str(cell).strip() if cell is not None else "" for cell in row]
+        for row in table
+    ]
+    rows = [row for row in rows if any(cell for cell in row)]
+
+    if not rows:
+        return ""
+    if len(rows) == 1:
+        return " | ".join(c for c in rows[0] if c)
+
+    headers = rows[0]
+    lines = []
+    for row in rows[1:]:
+        parts = []
+        for header, cell in zip(headers, row):
+            if cell:
+                parts.append(f"{header}: {cell}" if header else cell)
+        if parts:
+            lines.append(" | ".join(parts))
+
+    return "\n".join(lines)
+
+
+def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
+    """Extract text and tables from each page of a PDF as LangChain Documents.
+
+    Each page produces up to N+1 Documents: one per detected table (serialized
+    as structured row text) plus one for the remaining prose. Tables are
+    extracted with pdfplumber's find_tables() and serialized row-by-row with
+    column headers attached, so financial figures remain aligned with their
+    labels rather than collapsing into a flat stream of numbers.
+
+    Prose is extracted from the page area outside all table bounding boxes,
+    preventing double-counting of content that appears in both.
 
     Args:
         pdf_path: Absolute or relative path to the PDF file.
@@ -53,24 +101,64 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
                       and as the FAISS index filename.
 
     Returns:
-        List of Documents, one per non-empty page. Each Document has:
-            - page_content: raw extracted text
-            - metadata: {company, page (1-indexed), source (filename)}
+        List of Documents. Each Document has:
+            - page_content: serialized table text or prose text
+            - metadata: {company, page (1-indexed), source (filename),
+                         content_type ("table" | "text")}
     """
     documents = []
+    source = os.path.basename(pdf_path)
 
     with pdfplumber.open(pdf_path) as pdf:
         for page_num, page in enumerate(pdf.pages, start=1):
-            text = page.extract_text()
+            base_meta = {
+                "company": company_name,
+                "page": page_num,
+                "source": source,
+            }
+
+            table_objs = page.find_tables()
+
+            for table_obj in table_objs:
+                table_text = _serialize_table(table_obj.extract())
+                if not table_text or len(table_text.strip()) <= 50:
+                    continue
+
+                # Grab text immediately above the table (within 60 pts) as a
+                # title prefix so the embedding has a semantic anchor alongside
+                # the structured data — without it, title and figures end up in
+                # separate chunks and neither retrieves well on its own.
+                x0, top, x1, _ = table_obj.bbox
+                header_band = page.crop((x0, max(0, top - 60), x1, top))
+                header_text = header_band.extract_text()
+                if header_text and header_text.strip():
+                    table_text = header_text.strip() + "\n" + table_text
+
+                documents.append(Document(
+                    page_content=table_text,
+                    metadata={**base_meta, "content_type": "table"},
+                ))
+
+            if table_objs:
+                bboxes = [t.bbox for t in table_objs]
+
+                def not_in_any_table(obj, _bboxes=bboxes):
+                    for bbox in _bboxes:
+                        if (obj.get("x0", 0) >= bbox[0] - 1 and
+                                obj.get("x1", 0) <= bbox[2] + 1 and
+                                obj.get("top", 0) >= bbox[1] - 1 and
+                                obj.get("bottom", 0) <= bbox[3] + 1):
+                            return False
+                    return True
+
+                text = page.filter(not_in_any_table).extract_text()
+            else:
+                text = page.extract_text()
 
             if text and len(text.strip()) > 100:
                 documents.append(Document(
                     page_content=text,
-                    metadata={
-                        "company": company_name,
-                        "page": page_num,
-                        "source": os.path.basename(pdf_path)
-                    }
+                    metadata={**base_meta, "content_type": "text"},
                 ))
 
     return documents

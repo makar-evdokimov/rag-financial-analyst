@@ -54,7 +54,7 @@ def _format_context(chunks) -> str:
 
 
 def _load_pending(path: Path) -> list[dict]:
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         pairs = json.load(f)
     return [p for p in pairs if not str(p.get("ground_truth", "")).strip()]
 

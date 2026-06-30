@@ -191,7 +191,7 @@ def run(companies: list[str], reports_dir: Path) -> None:
     """
     existing: list[dict] = []
     if QA_PAIRS_PATH.exists():
-        with open(QA_PAIRS_PATH) as f:
+        with open(QA_PAIRS_PATH, encoding="utf-8") as f:
             existing = json.load(f)
 
     existing_companies = {p["company"] for p in existing}
@@ -214,7 +214,7 @@ def run(companies: list[str], reports_dir: Path) -> None:
         all_pairs.extend(pairs)
         print()
 
-    with open(QA_PAIRS_PATH, "w") as f:
+    with open(QA_PAIRS_PATH, "w", encoding="utf-8") as f:
         json.dump(all_pairs, f, indent=2, ensure_ascii=False)
 
     print(f"Wrote {len(all_pairs)} total pairs to {QA_PAIRS_PATH}")
