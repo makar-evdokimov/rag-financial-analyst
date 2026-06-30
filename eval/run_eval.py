@@ -13,6 +13,7 @@ Usage:
 import argparse
 import json
 import logging
+import random
 import sys
 from datetime import date
 from pathlib import Path
@@ -215,12 +216,10 @@ def run_smoke_test() -> None:
     pairs = load_qa_pairs(QA_PAIRS_PATH)
     model = load_embedding_model()
 
-    seen: set[str] = set()
-    sample = []
+    by_company: dict[str, list[dict]] = {}
     for pair in pairs:
-        if pair["company"] not in seen:
-            sample.append(pair)
-            seen.add(pair["company"])
+        by_company.setdefault(pair["company"], []).append(pair)
+    sample = [random.choice(company_pairs) for company_pairs in by_company.values()]
 
     logger.info("Smoke test: running %d pairs (one per company), no RAGAS scoring", len(sample))
     rows = run_rag_pipeline(sample, model)
