@@ -67,16 +67,10 @@ def _serialize_table(table: list[list]) -> str:
 
     if not rows:
         return ""
-    if len(rows) == 1:
-        return " | ".join(c for c in rows[0] if c)
 
-    headers = rows[0]
     lines = []
-    for row in rows[1:]:
-        parts = []
-        for header, cell in zip(headers, row):
-            if cell:
-                parts.append(f"{header}: {cell}" if header else cell)
+    for row in rows:
+        parts = [c for c in row if c]
         if parts:
             lines.append(" | ".join(parts))
 
@@ -182,15 +176,21 @@ def chunk_documents(documents: list[Document]) -> list[Document]:
         chunk_size=500 and chunk_overlap=50 are set for typical 10-K prose.
         Adjust chunk_size downward for denser table-heavy sections.
     """   
-    splitter = RecursiveCharacterTextSplitter(
+    prose_splitter = RecursiveCharacterTextSplitter(
         chunk_size=500,
         chunk_overlap=50,
+        length_function=len,
+    )
+    table_splitter = RecursiveCharacterTextSplitter(
+        chunk_size=2000,
+        chunk_overlap=100,
         length_function=len,
     )
 
     chunks = []
 
     for doc in documents:
+        splitter = table_splitter if doc.metadata.get("content_type") == "table" else prose_splitter
         splits = splitter.split_text(doc.page_content)
         for i, split in enumerate(splits):
             chunks.append(Document(
