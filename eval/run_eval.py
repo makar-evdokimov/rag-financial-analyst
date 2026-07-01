@@ -228,8 +228,13 @@ def run_smoke_test() -> None:
     for row in rows:
         print(f"\n[{row['id']}] {row['company']} — {row['category']}")
         print(f"  Q: {row['question'][:80]}...")
-        print(f"  Chunks retrieved: {len(row['contexts'])} "
-              f"(pages {[m['page'] for m in row['context_meta']]})")
+        for j, (ctx, meta) in enumerate(zip(row['contexts'], row['context_meta']), 1):
+            ctype = "(table)" if "| " in ctx else "(prose)"
+            print(f"  [chunk {j} | page {meta['page']} | L2={meta['l2_distance']} {ctype}]")
+            for line in ctx[:300].splitlines():
+                print(f"    {line}")
+            if len(ctx) > 300:
+                print(f"    ... ({len(ctx)} chars total)")
         print(f"  A: {row['answer'][:120]}...")
     print(f"\nSmoke test passed — {len(rows)}/{len(sample)} pairs completed.")
 
