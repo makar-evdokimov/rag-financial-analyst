@@ -1,5 +1,51 @@
+import os
 import subprocess
 from langchain_core.documents import Document
+
+# Backend selection: explicit CLAUDE_BACKEND env var, or auto-detect from API key presence.
+# "api" uses the Anthropic SDK; "cli" uses the claude -p subprocess.
+_BACKEND = os.environ.get(
+    "CLAUDE_BACKEND",
+    "api" if os.environ.get("ANTHROPIC_API_KEY") else "cli",
+)
+
+_client = None
+if _BACKEND == "api":
+    import anthropic
+    _client = anthropic.Anthropic()
+
+
+def _call_claude(user_message: str, system: str | None = None, model: str = "claude-haiku-4-5-20251001") -> str:
+    """Call Claude via SDK or subprocess depending on CLAUDE_BACKEND.
+
+    Args:
+        user_message: The user turn content.
+        system: Optional system prompt (passed as system param on API, prepended on CLI).
+        model: Claude model ID.
+
+    Returns:
+        Model response text.
+    """
+    if _BACKEND == "api":
+        kwargs: dict = {
+            "model": model,
+            "max_tokens": 1024,
+            "messages": [{"role": "user", "content": user_message}],
+        }
+        if system:
+            kwargs["system"] = system
+        response = _client.messages.create(**kwargs)
+        return response.content[0].text.strip()
+    else:
+        full_input = f"{system}\n\n{user_message}" if system else user_message
+        result = subprocess.run(
+            ["claude", "--model", model, "-p"],
+            input=full_input,
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+        )
+        return result.stdout.strip()
 
 
 def format_context(chunks: list[Document]) -> str:
@@ -27,6 +73,9 @@ def format_context(chunks: list[Document]) -> str:
 def rewrite_query_for_retrieval(natural_query: str) -> str:
     """Rewrite a natural language question into a retrieval-optimized keyword query.
 
+    NOTE: tested and confirmed to worsen retrieval for specific financial queries —
+    do not use in the main pipeline. Kept for experimental use only.
+
     Args:
         natural_query: User's original question.
 
@@ -40,14 +89,7 @@ def rewrite_query_for_retrieval(natural_query: str) -> str:
         "Return ONLY the search query, nothing else.\n\n"
         f"Question: {natural_query}\nSearch query:"
     )
-    result = subprocess.run(
-        ["claude", "--model", "claude-haiku-4-5-20251001", "-p"],
-        input=prompt,
-        capture_output=True,
-        encoding="utf-8",
-        check=True,
-    )
-    return result.stdout.strip()
+    return _call_claude(prompt)
 
 
 SYSTEM_PROMPT = """You are a financial analyst assistant helping users
@@ -77,8 +119,8 @@ def answer_question(
 ) -> str:
     """Generate a grounded answer from retrieved chunks.
 
-    Formats chunks as labeled context, builds a prompt, and calls claude -p.
-    The LLM is instructed to cite sources and stay strictly within the provided context.
+    Formats chunks as labeled context, builds a prompt, and calls Claude.
+    Backend (API or CLI) is selected via the CLAUDE_BACKEND env var.
 
     Args:
         query: User's original question.
@@ -88,22 +130,11 @@ def answer_question(
         Answer string with source citations.
     """
     context = format_context(chunks)
-    user_message = f"""Here are the relevant passages from the 10-K filing:
-
-{context}
-
-Question: {query}
-
-Please answer based only on the passages above, citing sources."""
-
-    result = subprocess.run(
-        ["claude", "--model", "claude-haiku-4-5-20251001", "-p"],
-        input=f"{SYSTEM_PROMPT}\n\n{user_message}",
-        capture_output=True,
-        encoding="utf-8",
-        check=True,
+    user_message = (
+        f"Here are the relevant passages from the 10-K filing:\n\n{context}\n\n"
+        f"Question: {query}\n\nPlease answer based only on the passages above, citing sources."
     )
-    return result.stdout.strip()
+    return _call_claude(user_message, system=SYSTEM_PROMPT)
 
 
 def answer_comparison(
@@ -130,19 +161,10 @@ def answer_comparison(
         all_context_parts.append(f"=== {company} ===\n{company_context}")
     full_context = "\n\n".join(all_context_parts)
 
-    user_message = f"""Here are relevant passages from multiple 10-K filings:
-
-{full_context}
-
-Question: {query}
-
-Please compare the companies on this question, with a clear section for each company. Cite sources using [Source N] notation."""
-
-    result = subprocess.run(
-        ["claude", "--model", "claude-haiku-4-5-20251001", "-p"],
-        input=f"{SYSTEM_PROMPT}\n\n{user_message}",
-        capture_output=True,
-        encoding="utf-8",
-        check=True,
+    user_message = (
+        f"Here are relevant passages from multiple 10-K filings:\n\n{full_context}\n\n"
+        f"Question: {query}\n\n"
+        "Please compare the companies on this question, with a clear section for each company. "
+        "Cite sources using [Source N] notation."
     )
-    return result.stdout.strip()
+    return _call_claude(user_message, system=SYSTEM_PROMPT)

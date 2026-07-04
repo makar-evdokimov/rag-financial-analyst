@@ -8,16 +8,21 @@ written to eval/results/<run_name>.json.
 Usage:
     python eval/run_eval.py
     python eval/run_eval.py --output v2_tables
+    python eval/run_eval.py --backend cli          # use claude -p subprocess
+    python eval/run_eval.py --smoke --backend cli  # smoke test via CLI
 """
 
 import argparse
 import json
 import logging
 import random
+import subprocess
 import sys
+import threading
+import time
 from datetime import date
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 
 import anthropic
 from dotenv import load_dotenv
@@ -57,11 +62,27 @@ RESULTS_DIR = EVAL_DIR / "results"
 METRIC_NAMES = ["faithfulness", "answer_relevancy", "context_precision", "context_recall"]
 RAGAS_METRICS = [faithfulness, answer_relevancy, context_precision, context_recall]
 
-_client = anthropic.Anthropic()
+# Lazy API client — only instantiated when --backend api is requested.
+_api_client: Optional[anthropic.Anthropic] = None
 
+# Threading lock for CLI backend — prevents concurrent claude -p spawns from hitting
+# Claude Code's per-session concurrency limit during RAGAS multi-threaded scoring.
+_cli_lock = threading.Lock()
+
+
+def _get_api_client() -> anthropic.Anthropic:
+    global _api_client
+    if _api_client is None:
+        _api_client = anthropic.Anthropic()
+    return _api_client
+
+
+# ---------------------------------------------------------------------------
+# LangChain judge wrappers (used by RAGAS)
+# ---------------------------------------------------------------------------
 
 class ClaudeAPI(BaseChatModel):
-    """LangChain chat model backed by the Anthropic API (claude-haiku-4-5-20251001)."""
+    """LangChain chat model backed by the Anthropic SDK (claude-sonnet-4-6 as RAGAS judge)."""
 
     model_id: str = "claude-sonnet-4-6"
 
@@ -82,7 +103,6 @@ class ClaudeAPI(BaseChatModel):
             else:
                 conv.append({"role": "user", "content": str(msg.content)})
 
-        # Anthropic requires at least one user turn
         if not conv:
             conv = [{"role": "user", "content": system or ""}]
             system = None
@@ -95,7 +115,7 @@ class ClaudeAPI(BaseChatModel):
         if system:
             api_kwargs["system"] = system
 
-        response = _client.messages.create(**api_kwargs)
+        response = _get_api_client().messages.create(**api_kwargs)
         return ChatResult(
             generations=[ChatGeneration(message=AIMessage(content=response.content[0].text))]
         )
@@ -105,14 +125,65 @@ class ClaudeAPI(BaseChatModel):
         return "claude-api"
 
 
+class ClaudeCLI(BaseChatModel):
+    """LangChain chat model backed by claude -p subprocess (claude-sonnet-4-6 as RAGAS judge).
+
+    Uses a threading lock with a short sleep to prevent concurrent claude -p processes
+    from exhausting Claude Code's per-session concurrency budget during RAGAS scoring.
+    """
+
+    model_id: str = "claude-sonnet-4-6"
+
+    def _generate(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        system: Optional[str] = None
+        conv_parts: List[str] = []
+        for msg in messages:
+            if isinstance(msg, SystemMessage):
+                system = str(msg.content)
+            else:
+                conv_parts.append(str(msg.content))
+
+        full_input = "\n\n".join(
+            p for p in ([system] if system else []) + conv_parts if p
+        )
+
+        with _cli_lock:
+            time.sleep(1.5)
+            result = subprocess.run(
+                ["claude", "--model", self.model_id, "-p"],
+                input=full_input,
+                capture_output=True,
+                encoding="utf-8",
+                check=True,
+            )
+
+        return ChatResult(
+            generations=[ChatGeneration(message=AIMessage(content=result.stdout.strip()))]
+        )
+
+    @property
+    def _llm_type(self) -> str:
+        return "claude-cli"
+
+
+# ---------------------------------------------------------------------------
+# Pipeline answer functions
+# ---------------------------------------------------------------------------
+
 def _answer_question_api(query: str, chunks: list) -> str:
-    """Call claude-haiku via Anthropic API to answer a question from retrieved chunks."""
+    """Call claude-haiku via Anthropic SDK to answer a question from retrieved chunks."""
     context = format_context(chunks)
     user_message = (
         f"Here are the relevant passages from the 10-K filing:\n\n{context}\n\n"
         f"Question: {query}\n\nPlease answer based only on the passages above, citing sources."
     )
-    response = _client.messages.create(
+    response = _get_api_client().messages.create(
         model="claude-haiku-4-5-20251001",
         max_tokens=1024,
         system=SYSTEM_PROMPT,
@@ -120,6 +191,27 @@ def _answer_question_api(query: str, chunks: list) -> str:
     )
     return response.content[0].text.strip()
 
+
+def _answer_question_cli(query: str, chunks: list) -> str:
+    """Call claude-haiku via claude -p subprocess to answer a question from retrieved chunks."""
+    context = format_context(chunks)
+    user_message = (
+        f"Here are the relevant passages from the 10-K filing:\n\n{context}\n\n"
+        f"Question: {query}\n\nPlease answer based only on the passages above, citing sources."
+    )
+    result = subprocess.run(
+        ["claude", "--model", "claude-haiku-4-5-20251001", "-p"],
+        input=f"{SYSTEM_PROMPT}\n\n{user_message}",
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+# ---------------------------------------------------------------------------
+# Embeddings wrapper
+# ---------------------------------------------------------------------------
 
 class SentenceTransformerEmbeddings(Embeddings):
     """LangChain embeddings wrapper around the project's SentenceTransformer model."""
@@ -134,6 +226,10 @@ class SentenceTransformerEmbeddings(Embeddings):
         return self.model.encode([text])[0].tolist()
 
 
+# ---------------------------------------------------------------------------
+# Core pipeline helpers
+# ---------------------------------------------------------------------------
+
 def load_qa_pairs(path: Path) -> list[dict]:
     """Load QA pairs from JSON.
 
@@ -147,14 +243,20 @@ def load_qa_pairs(path: Path) -> list[dict]:
         return json.load(f)
 
 
-def run_rag_pipeline(pairs: list[dict], model) -> list[dict]:
-    """Run each QA pair through retrieve + answer_question.
+def run_rag_pipeline(
+    pairs: list[dict],
+    model,
+    answer_fn: Callable[[str, list], str],
+) -> list[dict]:
+    """Run each QA pair through retrieve + answer_fn.
 
     Skips pairs whose company index is missing on disk (logs a warning).
 
     Args:
         pairs: QA pairs from load_qa_pairs().
         model: Loaded SentenceTransformer instance.
+        answer_fn: Callable (query, chunks) -> answer string. Pass
+                   _answer_question_api or _answer_question_cli.
 
     Returns:
         List of result dicts ready for RAGAS, each containing:
@@ -167,7 +269,7 @@ def run_rag_pipeline(pairs: list[dict], model) -> list[dict]:
         logger.info("Running [%s] %s...", pair["id"], question[:70])
         try:
             chunks = retrieve(query=question, company_name=company, model=model, k=8)
-            answer = _answer_question_api(query=question, chunks=chunks)
+            answer = answer_fn(question, chunks)
             rows.append({
                 "id": pair["id"],
                 "company": company,
@@ -206,12 +308,15 @@ def build_ragas_dataset(rows: list[dict]) -> Dataset:
     })
 
 
-def run_smoke_test() -> None:
+# ---------------------------------------------------------------------------
+# Entry points
+# ---------------------------------------------------------------------------
+
+def run_smoke_test(backend: str = "api") -> None:
     """Run one pair per company through retrieve + answer, skip RAGAS.
 
-    Verifies that FAISS indexes exist, retrieval returns chunks, the Anthropic
-    API call succeeds, and the output file writes without errors. Costs ~$0.01
-    and completes in under a minute. Does not write a results file.
+    Args:
+        backend: 'api' uses Anthropic SDK; 'cli' uses claude -p subprocess.
     """
     pairs = load_qa_pairs(QA_PAIRS_PATH)
     model = load_embedding_model()
@@ -221,8 +326,12 @@ def run_smoke_test() -> None:
         by_company.setdefault(pair["company"], []).append(pair)
     sample = [random.choice(company_pairs) for company_pairs in by_company.values()]
 
-    logger.info("Smoke test: running %d pairs (one per company), no RAGAS scoring", len(sample))
-    rows = run_rag_pipeline(sample, model)
+    answer_fn = _answer_question_api if backend == "api" else _answer_question_cli
+    logger.info(
+        "Smoke test: running %d pairs (one per company), no RAGAS scoring [backend=%s]",
+        len(sample), backend,
+    )
+    rows = run_rag_pipeline(sample, model, answer_fn=answer_fn)
 
     print("\n=== Smoke Test Results ===")
     for row in rows:
@@ -239,22 +348,25 @@ def run_smoke_test() -> None:
     print(f"\nSmoke test passed — {len(rows)}/{len(sample)} pairs completed.")
 
 
-def run_eval(output_name: str | None = None) -> None:
+def run_eval(output_name: str | None = None, backend: str = "api") -> None:
     """Run the full eval pipeline and write results to eval/results/.
 
     Args:
         output_name: Custom name for the output file. Defaults to
                      'v1_baseline_YYYY-MM-DD'.
+        backend: 'api' uses Anthropic SDK for pipeline + RAGAS judge (default);
+                 'cli' uses claude -p subprocess for both.
     """
     pairs = load_qa_pairs(QA_PAIRS_PATH)
     if not pairs:
         logger.error("qa_pairs.json is empty — populate it before running eval.")
         return
 
-    logger.info("Loaded %d QA pairs", len(pairs))
+    logger.info("Loaded %d QA pairs [backend=%s]", len(pairs), backend)
 
     model = load_embedding_model()
-    rows = run_rag_pipeline(pairs, model)
+    answer_fn = _answer_question_api if backend == "api" else _answer_question_cli
+    rows = run_rag_pipeline(pairs, model, answer_fn=answer_fn)
 
     if not rows:
         logger.error("No results produced — ensure FAISS indexes exist in data/indexes/")
@@ -262,11 +374,12 @@ def run_eval(output_name: str | None = None) -> None:
 
     dataset = build_ragas_dataset(rows)
 
-    judge_llm = LangchainLLMWrapper(ClaudeAPI())
+    judge_cls = ClaudeAPI if backend == "api" else ClaudeCLI
+    judge_llm = LangchainLLMWrapper(judge_cls())
     judge_embeddings = LangchainEmbeddingsWrapper(SentenceTransformerEmbeddings(model))
     run_config = RunConfig(max_workers=4, timeout=120)
 
-    logger.info("Scoring %d pairs with RAGAS...", len(rows))
+    logger.info("Scoring %d pairs with RAGAS [judge=%s]...", len(rows), judge_cls.__name__)
     result = evaluate(
         dataset=dataset,
         metrics=RAGAS_METRICS,
@@ -304,6 +417,7 @@ def run_eval(output_name: str | None = None) -> None:
         "run_name": run_name,
         "run_date": date.today().isoformat(),
         "n_pairs": len(rows),
+        "backend": backend,
         "metrics": aggregate,
         "per_question": per_question,
     }
@@ -322,9 +436,16 @@ def run_eval(output_name: str | None = None) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run RAGAS eval on the financial RAG pipeline.")
     parser.add_argument("--output", help="Custom run name (default: v1_baseline_YYYY-MM-DD)")
-    parser.add_argument("--smoke", action="store_true", help="Quick pipeline check: one pair per company, no RAGAS scoring")
+    parser.add_argument(
+        "--smoke", action="store_true",
+        help="Quick pipeline check: one pair per company, no RAGAS scoring",
+    )
+    parser.add_argument(
+        "--backend", choices=["api", "cli"], default="api",
+        help="LLM backend: 'api' uses Anthropic SDK (default), 'cli' uses claude -p subprocess",
+    )
     args = parser.parse_args()
     if args.smoke:
-        run_smoke_test()
+        run_smoke_test(backend=args.backend)
     else:
-        run_eval(output_name=args.output)
+        run_eval(output_name=args.output, backend=args.backend)
