@@ -115,6 +115,8 @@ if st.button("Ask", type="primary", disabled=not query):
 
             # display answer
             st.markdown("---")
+            st.markdown("### Answer")
+            st.markdown(answer)
             st.markdown("### Sources")
             for i, chunk in enumerate(chunks, start=1):
                 with st.expander(

@@ -37,6 +37,8 @@ def retrieve(
 
     results = []
     for dist, idx in zip(distances[0], indices[0]):
+        if idx == -1:
+            continue  # FAISS placeholder when k > index.ntotal
         doc = chunks[idx]
         doc.metadata["score"] = float(dist)
         results.append(doc)
