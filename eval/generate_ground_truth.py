@@ -130,8 +130,8 @@ if __name__ == "__main__":
         description="Generate external-LLM prompts for ground truth creation."
     )
     parser.add_argument(
-        "--k", type=int, default=5,
-        help="Chunks to retrieve per question (default: 5)",
+        "--k", type=int, default=8,
+        help="Chunks to retrieve per question (default: 8)",
     )
     args = parser.parse_args()
     generate_prompts(k=args.k)

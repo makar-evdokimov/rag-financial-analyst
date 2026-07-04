@@ -9,11 +9,11 @@ def retrieve(
         query: str,
         company_name: str,
         model: SentenceTransformer,
-        k: int = 5,
+        k: int = 8,
         index_dir: str = "data/indexes"
 ) -> list[Document]:
     """Retrieve the top-k most relevant chunks for a query
-    
+
     Embeds the query using the same model used at ingestion time,
     searches the company's FAISS index, and returns the corresponding Document objects with metadata intact for citation.
 
@@ -21,7 +21,7 @@ def retrieve(
         query: User's natural language question.
         company_name: Which company's index to search.
         model: SentenceTransformer instance - must match ingestion model.
-        k: Number of chunks to retrieve. Default 5.
+        k: Number of chunks to retrieve. Default 8.
         index_dir: Directory where .faiss and .pkl files are stored.
 
     Returns:

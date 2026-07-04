@@ -166,7 +166,7 @@ def run_rag_pipeline(pairs: list[dict], model) -> list[dict]:
         question = pair["question"]
         logger.info("Running [%s] %s...", pair["id"], question[:70])
         try:
-            chunks = retrieve(query=question, company_name=company, model=model, k=5)
+            chunks = retrieve(query=question, company_name=company, model=model, k=8)
             answer = _answer_question_api(query=question, chunks=chunks)
             rows.append({
                 "id": pair["id"],

@@ -174,32 +174,29 @@ def chunk_documents(documents: list[Document]) -> list[Document]:
 
     Note:
         chunk_size=500 and chunk_overlap=50 are set for typical 10-K prose.
-        Adjust chunk_size downward for denser table-heavy sections.
-    """   
+        Tables are never split — each extracted table object is kept as a single chunk
+        so that financial figures and their row labels stay co-located in one embedding.
+    """
     prose_splitter = RecursiveCharacterTextSplitter(
         chunk_size=500,
         chunk_overlap=50,
-        length_function=len,
-    )
-    table_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=2000,
-        chunk_overlap=100,
         length_function=len,
     )
 
     chunks = []
 
     for doc in documents:
-        splitter = table_splitter if doc.metadata.get("content_type") == "table" else prose_splitter
-        splits = splitter.split_text(doc.page_content)
-        for i, split in enumerate(splits):
+        if doc.metadata.get("content_type") == "table":
             chunks.append(Document(
-                page_content=split,
-                metadata={
-                **doc.metadata,
-                "chunk_index":i
-                }
+                page_content=doc.page_content,
+                metadata={**doc.metadata, "chunk_index": 0},
             ))
+        else:
+            for i, split in enumerate(prose_splitter.split_text(doc.page_content)):
+                chunks.append(Document(
+                    page_content=split,
+                    metadata={**doc.metadata, "chunk_index": i},
+                ))
 
     return chunks
 
