@@ -1,8 +1,8 @@
 # API keys and secrets
 .env
 
-# Data files (too large for GitHub)
-data/reports/
+# Data files
+# data/reports/  — tracked so collaborators can run eval without re-downloading 10-Ks
 data/indexes/
 
 # Python cache
