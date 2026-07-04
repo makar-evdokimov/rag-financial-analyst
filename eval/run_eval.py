@@ -15,6 +15,7 @@ Usage:
 import argparse
 import json
 import logging
+import math
 import random
 import subprocess
 import sys
@@ -153,14 +154,17 @@ class ClaudeCLI(BaseChatModel):
             p for p in ([system] if system else []) + conv_parts if p
         )
 
+        # Sleep before acquiring the lock so other threads aren't blocked during the
+        # wait. The lock itself only guards the subprocess launch.
+        time.sleep(1.5)
         with _cli_lock:
-            time.sleep(1.5)
             result = subprocess.run(
                 ["claude", "--model", self.model_id, "-p"],
                 input=full_input,
                 capture_output=True,
                 encoding="utf-8",
                 check=True,
+                timeout=120,
             )
 
         return ChatResult(
@@ -205,6 +209,7 @@ def _answer_question_cli(query: str, chunks: list) -> str:
         capture_output=True,
         encoding="utf-8",
         check=True,
+        timeout=120,
     )
     return result.stdout.strip()
 
@@ -288,6 +293,14 @@ def run_rag_pipeline(
             })
         except FileNotFoundError:
             logger.warning("No FAISS index for '%s' — skipping %s", company, pair["id"])
+        except subprocess.CalledProcessError as exc:
+            logger.error("claude -p failed for %s (exit %d) — skipping", pair["id"], exc.returncode)
+        except subprocess.TimeoutExpired:
+            logger.error("claude -p timed out for %s — skipping", pair["id"])
+        except anthropic.APIError as exc:
+            logger.error("Anthropic API error for %s: %s — skipping", pair["id"], exc)
+        except Exception as exc:
+            logger.error("Unexpected error for %s: %s — skipping", pair["id"], exc)
     return rows
 
 
@@ -389,7 +402,10 @@ def run_eval(output_name: str | None = None, backend: str = "api") -> None:
     )
 
     scores_df = result.to_pandas()
-    aggregate = {m: round(float(scores_df[m].mean()), 4) for m in METRIC_NAMES}
+    aggregate = {
+        m: (round(v, 4) if not math.isnan(v) else None)
+        for m, v in ((m, float(scores_df[m].mean())) for m in METRIC_NAMES)
+    }
 
     per_question = [
         {

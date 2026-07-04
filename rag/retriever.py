@@ -5,6 +5,12 @@ from sentence_transformers import SentenceTransformer
 from langchain_core.documents import Document
 from rag.ingest import load_index, load_embedding_model
 
+# Module-level cache so indexes are only read from disk once per process.
+# Key: (company_name, index_dir) — both matter since the same company can
+# live in different directories during testing.
+_index_cache: dict[tuple[str, str], tuple] = {}
+
+
 def retrieve(
         query: str,
         company_name: str,
@@ -28,7 +34,10 @@ def retrieve(
         List of up to k Documents, ordered by relevance (closest first).
     """
 
-    index, chunks = load_index(company_name, index_dir)
+    cache_key = (company_name, index_dir)
+    if cache_key not in _index_cache:
+        _index_cache[cache_key] = load_index(company_name, index_dir)
+    index, chunks = _index_cache[cache_key]
 
     query_vector = model.encode([query])
     query_vector = np.array(query_vector).astype("float32")

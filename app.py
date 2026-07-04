@@ -1,8 +1,11 @@
+import re
 import streamlit as st
 import os
 from rag.ingest import load_embedding_model, ingest_pdf, load_index
 from rag.retriever import retrieve, retrieve_comparison, format_retrieved_chunks
 from rag.chain import answer_question, answer_comparison
+
+_SAFE_NAME_RE = re.compile(r'^[\w\s\-\.]+$')
 
 st.set_page_config(
     page_title="RAG Financial Analyst",
@@ -34,20 +37,23 @@ with st.sidebar:
     )
 
     if st.button("Ingest PDF", disabled=not (company_name and uploaded_file)):
-        # save uploaded file to disk temporarily
-        pdf_path = f"data/reports/{uploaded_file.name}"
-        os.makedirs("data/reports", exist_ok=True)
+        if not _SAFE_NAME_RE.match(company_name):
+            st.error("Company name may only contain letters, numbers, spaces, hyphens, and periods.")
+        else:
+            safe_filename = os.path.basename(uploaded_file.name)
+            pdf_path = os.path.join("data", "reports", safe_filename)
+            os.makedirs("data/reports", exist_ok=True)
 
-        with open(pdf_path, "wb") as f:
-            f.write(uploaded_file.getbuffer())
+            with open(pdf_path, "wb") as f:
+                f.write(uploaded_file.getbuffer())
 
-        with st.spinner(f"Ingesting {company_name}... this should take about 30 seconds"):
-            ingest_pdf(pdf_path, company_name, st.session_state.model)
+            with st.spinner(f"Ingesting {company_name}... this should take about 30 seconds"):
+                ingest_pdf(pdf_path, company_name, st.session_state.model)
 
-        if company_name not in st.session_state.ingested_companies:
-            st.session_state.ingested_companies.append(company_name)
+            if company_name not in st.session_state.ingested_companies:
+                st.session_state.ingested_companies.append(company_name)
 
-        st.success(f"{company_name} ingested successfully")
+            st.success(f"{company_name} ingested successfully")
 
     # show which companies are ready
     if st.session_state.ingested_companies:

@@ -157,13 +157,67 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
 
     return documents
 
+# all-MiniLM-L6-v2 max_seq_length = 256 tokens ≈ 800 chars for financial text.
+# Table chunks beyond this limit are silently truncated during embedding, making
+# rows near the bottom of large tables invisible to the retriever.
+_TABLE_EMBED_LIMIT = 800
+
+
+def _split_table_doc(doc: Document) -> list[Document]:
+    """Split a large table Document at row boundaries to stay within the
+    embedding model's ~256-token input limit.
+
+    The semantic anchor line (60pt header above the table) and the column
+    header row are repeated at the top of every split so each chunk is
+    self-contained for retrieval. Tables already under the limit are
+    returned unchanged as a single-element list.
+
+    Args:
+        doc: A Document with content_type="table".
+
+    Returns:
+        List of one or more Documents covering all rows of the table.
+    """
+    if len(doc.page_content) <= _TABLE_EMBED_LIMIT:
+        return [doc]
+
+    lines = doc.page_content.splitlines()
+    if len(lines) <= 2:
+        return [doc]  # too short to split meaningfully
+
+    # Repeat the first two lines (semantic anchor + column header row) as a
+    # prefix in every split so each chunk knows what table and columns it covers.
+    n_header = min(2, len(lines) - 1)
+    header_prefix = "\n".join(lines[:n_header])
+    data_lines = lines[n_header:]
+
+    splits: list[Document] = []
+    current: list[str] = []
+    current_len = len(header_prefix) + 1  # +1 for joining newline
+
+    for line in data_lines:
+        line_len = len(line) + 1
+        if current and current_len + line_len > _TABLE_EMBED_LIMIT:
+            content = header_prefix + "\n" + "\n".join(current)
+            splits.append(Document(page_content=content, metadata=doc.metadata))
+            current = []
+            current_len = len(header_prefix) + 1
+        current.append(line)
+        current_len += line_len
+
+    if current:
+        content = header_prefix + "\n" + "\n".join(current)
+        splits.append(Document(page_content=content, metadata=doc.metadata))
+
+    return splits if splits else [doc]
+
+
 def chunk_documents(documents: list[Document]) -> list[Document]:
     """Split page-level Documents into smaller overlapping chunks.
 
-    Uses RecursiveCharacterTextSplitter, which splits on paragraph breaks,
-    then line breaks, then words — preserving natural text boundaries.
-    Overlap prevents sentences that straddle chunk boundaries from losing
-    context in both halves.
+    Uses RecursiveCharacterTextSplitter for prose. Tables are split at row
+    boundaries (not character boundaries) to stay within the embedding model's
+    256-token limit while keeping financial figures aligned with their row labels.
 
     Args:
         documents: Page-level Documents from extract_text_from_pdf().
@@ -174,8 +228,8 @@ def chunk_documents(documents: list[Document]) -> list[Document]:
 
     Note:
         chunk_size=500 and chunk_overlap=50 are set for typical 10-K prose.
-        Tables are never split — each extracted table object is kept as a single chunk
-        so that financial figures and their row labels stay co-located in one embedding.
+        Table splits repeat the semantic anchor + column header lines as a prefix
+        so each table chunk is self-contained for embedding and retrieval.
     """
     prose_splitter = RecursiveCharacterTextSplitter(
         chunk_size=500,
@@ -187,10 +241,11 @@ def chunk_documents(documents: list[Document]) -> list[Document]:
 
     for doc in documents:
         if doc.metadata.get("content_type") == "table":
-            chunks.append(Document(
-                page_content=doc.page_content,
-                metadata={**doc.metadata, "chunk_index": 0},
-            ))
+            for i, split in enumerate(_split_table_doc(doc)):
+                chunks.append(Document(
+                    page_content=split.page_content,
+                    metadata={**split.metadata, "chunk_index": i},
+                ))
         else:
             for i, split in enumerate(prose_splitter.split_text(doc.page_content)):
                 chunks.append(Document(

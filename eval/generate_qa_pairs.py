@@ -208,16 +208,23 @@ def run(companies: list[str], reports_dir: Path) -> None:
     print(f"Processing {len(pending)} {'company' if len(pending) == 1 else 'companies'}: {', '.join(pending)}\n")
 
     all_pairs = list(existing)
+    failed = []
     for idx, company in enumerate(pending, start=1):
         print(f"[{idx}/{len(pending)}] {company}")
-        pairs = generate_for_company(company, reports_dir)
-        all_pairs.extend(pairs)
+        try:
+            pairs = generate_for_company(company, reports_dir)
+            all_pairs.extend(pairs)
+            # Write after each company so partial progress survives a later failure.
+            with open(QA_PAIRS_PATH, "w", encoding="utf-8") as f:
+                json.dump(all_pairs, f, indent=2, ensure_ascii=False)
+            print(f"  Saved {len(all_pairs)} total pairs to {QA_PAIRS_PATH}")
+        except Exception as exc:
+            logger.error("Failed to generate pairs for %s: %s — skipping", company, exc)
+            failed.append(company)
         print()
 
-    with open(QA_PAIRS_PATH, "w", encoding="utf-8") as f:
-        json.dump(all_pairs, f, indent=2, ensure_ascii=False)
-
-    print(f"Wrote {len(all_pairs)} total pairs to {QA_PAIRS_PATH}")
+    if failed:
+        print(f"Warning: failed companies (re-run to retry): {', '.join(failed)}")
     print("Next: verify each ground_truth against the actual 10-K, then run:")
     print("  python eval/run_eval.py")
 
