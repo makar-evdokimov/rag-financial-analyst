@@ -390,7 +390,12 @@ def run_eval(output_name: str | None = None, backend: str = "api") -> None:
     judge_cls = ClaudeAPI if backend == "api" else ClaudeCLI
     judge_llm = LangchainLLMWrapper(judge_cls())
     judge_embeddings = LangchainEmbeddingsWrapper(SentenceTransformerEmbeddings(model))
-    run_config = RunConfig(max_workers=4, timeout=120)
+    # ClaudeCLI serializes every subprocess behind _cli_lock, so extra workers only queue
+    # and burn their wall-clock timeout while waiting for the lock. Score single-threaded.
+    if backend == "cli":
+        run_config = RunConfig(max_workers=1, timeout=600)
+    else:
+        run_config = RunConfig(max_workers=4, timeout=180)
 
     logger.info("Scoring %d pairs with RAGAS [judge=%s]...", len(rows), judge_cls.__name__)
     result = evaluate(
