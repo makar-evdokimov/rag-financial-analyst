@@ -304,6 +304,22 @@ def run_rag_pipeline(
     return rows
 
 
+def _finite(value: Any) -> Optional[float]:
+    """Round a RAGAS score to 4dp, mapping NaN to None.
+
+    A RAGAS job that times out or errors yields NaN. json.dump() writes bare NaN,
+    which is invalid JSON, so failed scores are recorded as null instead.
+
+    Args:
+        value: Raw score from the RAGAS results DataFrame.
+
+    Returns:
+        Rounded score, or None if the job failed to produce one.
+    """
+    score = float(value)
+    return None if math.isnan(score) else round(score, 4)
+
+
 def build_ragas_dataset(rows: list[dict]) -> Dataset:
     """Convert result rows into the HuggingFace Dataset format RAGAS expects.
 
@@ -407,10 +423,22 @@ def run_eval(output_name: str | None = None, backend: str = "api") -> None:
     )
 
     scores_df = result.to_pandas()
+
+    # pandas .mean() skips NaN, so a run where judge calls failed would report an average
+    # over the surviving subset as if it covered every pair. Record coverage explicitly.
+    scored_counts = {m: int(scores_df[m].notna().sum()) for m in METRIC_NAMES}
     aggregate = {
-        m: (round(v, 4) if not math.isnan(v) else None)
-        for m, v in ((m, float(scores_df[m].mean())) for m in METRIC_NAMES)
+        m: (round(float(scores_df[m].mean()), 4) if scored_counts[m] else None)
+        for m in METRIC_NAMES
     }
+
+    for metric, scored in scored_counts.items():
+        if scored < len(rows):
+            logger.warning(
+                "Metric '%s' scored only %d/%d pairs — aggregate covers a subset, "
+                "not comparable to fully-scored runs.",
+                metric, scored, len(rows),
+            )
 
     per_question = [
         {
@@ -428,7 +456,7 @@ def run_eval(output_name: str | None = None, backend: str = "api") -> None:
                 }
                 for j in range(len(rows[i]["contexts"]))
             ],
-            **{m: round(float(scores_df.iloc[i][m]), 4) for m in METRIC_NAMES},
+            **{m: _finite(scores_df.iloc[i][m]) for m in METRIC_NAMES},
         }
         for i in range(len(rows))
     ]
@@ -438,6 +466,7 @@ def run_eval(output_name: str | None = None, backend: str = "api") -> None:
         "run_name": run_name,
         "run_date": date.today().isoformat(),
         "n_pairs": len(rows),
+        "n_scored": scored_counts,
         "backend": backend,
         "metrics": aggregate,
         "per_question": per_question,
@@ -446,12 +475,15 @@ def run_eval(output_name: str | None = None, backend: str = "api") -> None:
     RESULTS_DIR.mkdir(exist_ok=True)
     out_path = RESULTS_DIR / f"{run_name}.json"
     with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(output, f, indent=2, ensure_ascii=False)
+        json.dump(output, f, indent=2, ensure_ascii=False, allow_nan=False)
 
     logger.info("Results saved to %s", out_path)
     print("\n=== RAGAS Results ===")
     for metric, score in aggregate.items():
-        print(f"  {metric:<25} {score:.4f}")
+        scored = scored_counts[metric]
+        value = f"{score:.4f}" if score is not None else "  n/a "
+        coverage = "" if scored == len(rows) else f"  ({scored}/{len(rows)} pairs scored)"
+        print(f"  {metric:<25} {value}{coverage}")
 
 
 if __name__ == "__main__":
