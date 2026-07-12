@@ -19,6 +19,7 @@ import math
 import random
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import date
@@ -69,6 +70,18 @@ _api_client: Optional[anthropic.Anthropic] = None
 # Threading lock for CLI backend — prevents concurrent claude -p spawns from hitting
 # Claude Code's per-session concurrency limit during RAGAS multi-threaded scoring.
 _cli_lock = threading.Lock()
+
+# `claude -p` inherits the working directory and loads that project's CLAUDE.md into the
+# judge's context. Run from the repo root, the RAGAS judge could recite this project's own
+# Known Issues and eval scores — including the value of the metric it was being asked to
+# compute ("context_recall = 0.4094"). A judge deciding whether a retrieved chunk contains a
+# figure, while holding docs asserting the chunks lack the figures, is not scoring the run;
+# it is reading the answer key. Worse, the docs change between runs, so the contamination is
+# not even a constant offset across an A/B.
+#
+# Scoring a run must never depend on what the repo says about that run. Launch the judge from
+# a neutral directory so no CLAUDE.md is in scope.
+_JUDGE_CWD = tempfile.mkdtemp(prefix="ragas-judge-")
 
 
 def _get_api_client() -> anthropic.Anthropic:
@@ -165,6 +178,7 @@ class ClaudeCLI(BaseChatModel):
                 encoding="utf-8",
                 check=True,
                 timeout=120,
+                cwd=_JUDGE_CWD,  # keep this project's CLAUDE.md out of the judge's context
             )
 
         return ChatResult(
