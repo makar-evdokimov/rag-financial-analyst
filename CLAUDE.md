@@ -210,6 +210,12 @@ python eval/run_eval.py --backend api   # default
 python eval/run_eval.py --backend cli   # uses claude -p for pipeline answers + RAGAS judge
 ```
 
+**`--backend` swaps both pipeline and judge together.** There is no flag to change one without
+the other. A `cli` → `api` comparison therefore changes both the pipeline answers (Haiku via
+subprocess vs Haiku via SDK) *and* the judge (Sonnet CLI vs Sonnet API). To isolate the judge
+effect alone you would need to save generated answers from one run and re-score them with the
+other backend — the current harness does not support this.
+
 **CLI rate limiting**: `ClaudeCLI` (the RAGAS judge wrapper) acquires a threading lock and sleeps
 1.5s between subprocess calls. RAGAS runs with `max_workers=4`; without the lock, concurrent
 `claude -p` processes exhaust Claude Code's per-session concurrency budget.
@@ -245,7 +251,8 @@ and chunks contain 2 of them, recall = 0.67.
 | ~~v3_chunkfix~~ | ~~0.8671~~ | ~~0.4791~~ | ~~0.3243~~ | ~~0.3125~~ | 🚨 contaminated judge — do not cite |
 | ~~v3_hybrid~~ | ~~0.8568~~ | ~~0.6680~~ | ~~0.3891~~ | ~~0.4094~~ | 🚨 contaminated judge — do not cite |
 | **v4_dense** | 0.8021 | 0.4575 | 0.3572 | 0.3069 | ✅ clean judge, k=8, split (fixed), **dense** |
-| **v4_hybrid** | 0.8429 ⚠️ | **0.6129** | **0.4367** | **0.3991** | ✅ clean judge, k=8, split (fixed), **hybrid** |
+| **v4_hybrid** | 0.8429 ⚠️ | **0.6129** | **0.4367** | **0.3991** | ✅ clean judge (cli), k=8, split (fixed), **hybrid** |
+| **v4_hybrid_api** | **0.8648** | **0.6237** | 0.3882 | **0.5107** | ✅ clean judge (api), k=8, split (fixed), **hybrid** |
 
 **`v4_dense` → `v4_hybrid` is the trustworthy experiment.** Same ingestion, same isolated judge,
 same k=8; only `--mode` differs. All metrics 48/48 except the one noted below.
@@ -258,6 +265,27 @@ same k=8; only `--mode` differs. All metrics 48/48 except the one noted below.
 subprocess failures were zero. RAGAS itself emits `NaN` when an answer yields no extractable
 claims ("No statements were generated from the answer"), which is a legitimate verdict on a
 noncommittal answer, not a dropped pair. Do not compare a 46-pair mean to a 48-pair mean.
+
+#### CLI judge vs API judge — `v4_hybrid` vs `v4_hybrid_api`
+
+Same ingestion, same k=8, same hybrid mode; only `--backend` differs (and therefore both the
+pipeline LLM *and* the RAGAS judge swap together — see "LLM backend selection").
+
+| | faithfulness | answer_relevancy | context_precision | context_recall |
+|---|---|---|---|---|
+| v4_hybrid (cli) | 0.8429 ⚠️ 46/48 | 0.6129 | **0.4367** | 0.3991 |
+| v4_hybrid_api (api) | **0.8648** 48/48 | **0.6237** | 0.3882 | **0.5107** |
+| api − cli | +0.0219 | +0.0108 | −0.0485 | **+0.1116** |
+
+The API judge scores `context_recall` substantially higher (+0.1116) and `context_precision`
+lower (−0.0485). Both metrics are LLM-judged (precision: "is this chunk relevant?"; recall:
+"does the context cover this ground-truth claim?"), so the judge's calibration affects them
+directly. The magnitude of the recall gap suggests the API judge is more lenient at
+claim-matching, or the API pipeline generates answers that steer RAGAS differently.
+
+**Do not mix cli and api runs in the same A/B comparison.** The backend gap on recall
+(+0.1116) is larger than the hybrid-over-dense gain (+0.0922 on a clean cli judge), so a
+naive cross-backend comparison would completely confound the retrieval signal.
 
 #### The contaminated runs, and what they did and did not distort
 
