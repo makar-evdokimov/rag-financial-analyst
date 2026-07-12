@@ -71,17 +71,23 @@ _api_client: Optional[anthropic.Anthropic] = None
 # Claude Code's per-session concurrency limit during RAGAS multi-threaded scoring.
 _cli_lock = threading.Lock()
 
-# `claude -p` inherits the working directory and loads that project's CLAUDE.md into the
-# judge's context. Run from the repo root, the RAGAS judge could recite this project's own
-# Known Issues and eval scores — including the value of the metric it was being asked to
-# compute ("context_recall = 0.4094"). A judge deciding whether a retrieved chunk contains a
-# figure, while holding docs asserting the chunks lack the figures, is not scoring the run;
-# it is reading the answer key. Worse, the docs change between runs, so the contamination is
-# not even a constant offset across an A/B.
+# `claude -p` inherits the working directory and loads that project's CLAUDE.md into context.
+# EVERY `claude -p` call in this file must therefore run from a neutral directory — both the
+# RAGAS judge and the Haiku that answers the questions.
 #
-# Scoring a run must never depend on what the repo says about that run. Launch the judge from
-# a neutral directory so no CLAUDE.md is in scope.
-_JUDGE_CWD = tempfile.mkdtemp(prefix="ragas-judge-")
+# The judge, run from the repo root, could recite this project's own Known Issues and eval
+# scores, including the value of the metric it was being asked to compute. A judge deciding
+# whether a retrieved chunk contains a figure, while holding docs asserting the chunks lack the
+# figures, is not scoring the run; it is reading the answer key.
+#
+# The answerer is worse in one respect. CLAUDE.md says "the retrieved chunks genuinely lack the
+# figures" and counts how many answers carry a "not available" disclaimer. A model primed with
+# that is being told to produce the very failure the eval is trying to measure — a
+# self-fulfilling prophecy in the exact mode under test.
+#
+# Neither the scoring of a run nor the answers it grades may depend on what the repo says
+# about that run.
+_CLI_CWD = tempfile.mkdtemp(prefix="claude-cli-eval-")
 
 
 def _get_api_client() -> anthropic.Anthropic:
@@ -207,7 +213,7 @@ class ClaudeCLI(BaseChatModel):
                         encoding="utf-8",
                         check=True,
                         timeout=_JUDGE_TIMEOUT,
-                        cwd=_JUDGE_CWD,  # keep this project's CLAUDE.md out of the judge's context
+                        cwd=_CLI_CWD,  # keep this project's CLAUDE.md out of the judge's context
                     )
                 return ChatResult(
                     generations=[ChatGeneration(message=AIMessage(content=result.stdout.strip()))]
@@ -258,12 +264,14 @@ def _answer_question_cli(query: str, chunks: list) -> str:
         f"Question: {query}\n\nPlease answer based only on the passages above, citing sources."
     )
     result = subprocess.run(
-        ["claude", "--model", "claude-haiku-4-5-20251001", "-p"],
-        input=f"{SYSTEM_PROMPT}\n\n{user_message}",
+        ["claude", "--model", "claude-haiku-4-5-20251001",
+         "--system-prompt", SYSTEM_PROMPT, "-p"],
+        input=user_message,
         capture_output=True,
         encoding="utf-8",
         check=True,
-        timeout=120,
+        timeout=_JUDGE_TIMEOUT,
+        cwd=_CLI_CWD,  # the answerer must not read this project's docs either — see _CLI_CWD
     )
     return result.stdout.strip()
 
@@ -434,14 +442,26 @@ def run_smoke_test(backend: str = "api") -> None:
     print(f"\nSmoke test passed — {len(rows)}/{len(sample)} pairs completed.")
 
 
-def run_eval(output_name: str | None = None, backend: str = "api", mode: str = "hybrid") -> None:
+def run_eval(
+    output_name: str | None = None,
+    answer_backend: str = "api",
+    judge_backend: str = "api",
+    mode: str = "hybrid",
+) -> None:
     """Run the full eval pipeline and write results to eval/results/.
+
+    The answering model and the scoring judge are selected independently. They used to share a
+    single --backend flag, which made them impossible to compare: swapping backends swapped the
+    Haiku that writes the answers AND the Sonnet that grades them, so any change in
+    `faithfulness` or `answer_relevancy` could not be attributed to either. Note that
+    `context_precision` and `context_recall` take the answer as no input at all, so only the
+    judge can move them.
 
     Args:
         output_name: Custom name for the output file. Defaults to
                      'v1_baseline_YYYY-MM-DD'.
-        backend: 'api' uses Anthropic SDK for pipeline + RAGAS judge (default);
-                 'cli' uses claude -p subprocess for both.
+        answer_backend: 'api' or 'cli' — how the pipeline's Haiku answers are generated.
+        judge_backend: 'api' or 'cli' — how the RAGAS Sonnet judge is called.
         mode: Retrieval mode — 'hybrid' (default), 'dense', or 'bm25'.
     """
     pairs = load_qa_pairs(QA_PAIRS_PATH)
@@ -449,10 +469,13 @@ def run_eval(output_name: str | None = None, backend: str = "api", mode: str = "
         logger.error("qa_pairs.json is empty — populate it before running eval.")
         return
 
-    logger.info("Loaded %d QA pairs [backend=%s, mode=%s]", len(pairs), backend, mode)
+    logger.info(
+        "Loaded %d QA pairs [answer=%s, judge=%s, mode=%s]",
+        len(pairs), answer_backend, judge_backend, mode,
+    )
 
     model = load_embedding_model()
-    answer_fn = _answer_question_api if backend == "api" else _answer_question_cli
+    answer_fn = _answer_question_api if answer_backend == "api" else _answer_question_cli
     rows = run_rag_pipeline(pairs, model, answer_fn=answer_fn, mode=mode)
 
     if not rows:
@@ -461,12 +484,13 @@ def run_eval(output_name: str | None = None, backend: str = "api", mode: str = "
 
     dataset = build_ragas_dataset(rows)
 
-    judge_cls = ClaudeAPI if backend == "api" else ClaudeCLI
+    judge_cls = ClaudeAPI if judge_backend == "api" else ClaudeCLI
     judge_llm = LangchainLLMWrapper(judge_cls())
     judge_embeddings = LangchainEmbeddingsWrapper(SentenceTransformerEmbeddings(model))
-    # ClaudeCLI serializes every subprocess behind _cli_lock, so extra workers only queue
-    # and burn their wall-clock timeout while waiting for the lock. Score single-threaded.
-    if backend == "cli":
+    # Scoring concurrency follows the JUDGE, not the answerer — it is the judge that RAGAS
+    # calls in parallel. ClaudeCLI serializes every subprocess behind _cli_lock, so extra
+    # workers only queue and burn their wall-clock timeout waiting for it. Score single-threaded.
+    if judge_backend == "cli":
         run_config = RunConfig(max_workers=1, timeout=600)
     else:
         run_config = RunConfig(max_workers=4, timeout=180)
@@ -525,7 +549,8 @@ def run_eval(output_name: str | None = None, backend: str = "api", mode: str = "
         "run_date": date.today().isoformat(),
         "n_pairs": len(rows),
         "n_scored": scored_counts,
-        "backend": backend,
+        "answer_backend": answer_backend,
+        "judge_backend": judge_backend,
         "retrieval_mode": mode,
         "metrics": aggregate,
         "per_question": per_question,
@@ -554,7 +579,19 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--backend", choices=["api", "cli"], default="api",
-        help="LLM backend: 'api' uses Anthropic SDK (default), 'cli' uses claude -p subprocess",
+        help="Shorthand: sets BOTH --answer-backend and --judge-backend. "
+             "'api' uses the Anthropic SDK (default), 'cli' uses claude -p subprocess",
+    )
+    parser.add_argument(
+        "--answer-backend", choices=["api", "cli"], default=None,
+        help="How the pipeline's Haiku answers are generated. Overrides --backend. "
+             "Affects faithfulness and answer_relevancy only — the context metrics do not "
+             "take the answer as input",
+    )
+    parser.add_argument(
+        "--judge-backend", choices=["api", "cli"], default=None,
+        help="How the RAGAS Sonnet judge is called. Overrides --backend. Affects every metric. "
+             "Set this alone to isolate the judge from the answering model",
     )
     parser.add_argument(
         "--mode", choices=list(RETRIEVAL_MODES), default="hybrid",
@@ -562,7 +599,19 @@ if __name__ == "__main__":
              "run a single leg, for measuring each separately",
     )
     args = parser.parse_args()
+
+    # --backend is the shorthand; the specific flags win when given. Keeping them separable is
+    # the whole point: with one flag, an api-vs-cli run swapped the answering Haiku and the
+    # grading Sonnet at the same time, so neither could be attributed.
+    answer_backend = args.answer_backend or args.backend
+    judge_backend = args.judge_backend or args.backend
+
     if args.smoke:
-        run_smoke_test(backend=args.backend)
+        run_smoke_test(backend=answer_backend)
     else:
-        run_eval(output_name=args.output, backend=args.backend, mode=args.mode)
+        run_eval(
+            output_name=args.output,
+            answer_backend=answer_backend,
+            judge_backend=judge_backend,
+            mode=args.mode,
+        )

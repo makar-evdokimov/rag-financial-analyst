@@ -190,12 +190,26 @@ langchain's `EnsembleRetriever` would force an on-disk format change for ~15 lin
 are present in the context window.
 
 ## LLM backend selection
-Both `rag/chain.py` (app inference) and `eval/run_eval.py` (eval harness) support two backends:
 
-| Backend | How selected | When to use |
+**The answering model and the scoring judge are selected independently.** They used to share one
+`--backend` flag, which made them impossible to tell apart: an api-vs-cli run swapped the Haiku
+that *writes* the answers and the Sonnet that *grades* them at the same time, so no change in
+`faithfulness` or `answer_relevancy` could be attributed to either.
+
+| Flag | Controls | Which metrics it can move |
 |---|---|---|
-| `api` | `CLAUDE_BACKEND=api` env var, or `ANTHROPIC_API_KEY` present | Production, eval runs — faster, deterministic rate limiting |
-| `cli` | `CLAUDE_BACKEND=cli` env var, or no API key set | Local dev without billing, testing the subprocess path |
+| `--answer-backend api\|cli` | the Haiku that answers each question | `faithfulness`, `answer_relevancy` |
+| `--judge-backend api\|cli` | the Sonnet RAGAS judge | **all four** |
+| `--backend api\|cli` | shorthand, sets both | all four (and confounds them) |
+
+`context_precision` and `context_recall` take the **answer as no input at all** — they are computed
+from question + contexts + ground_truth. Only the judge can move them. This is why the hybrid
+result (`context_recall` +0.0922) is robust to everything that touches the answering model.
+
+To isolate the judge — the one open confound in the eval history — hold the answerer fixed:
+```bash
+python eval/run_eval.py --output v5_judge_api --answer-backend cli --judge-backend api --mode dense
+```
 
 **`rag/chain.py` auto-detection** (used by `app.py`):
 ```python
@@ -204,24 +218,36 @@ _BACKEND = os.environ.get("CLAUDE_BACKEND",
     "api" if os.environ.get("ANTHROPIC_API_KEY") else "cli")
 ```
 
-**`eval/run_eval.py` CLI flag:**
-```bash
-python eval/run_eval.py --backend api   # default
-python eval/run_eval.py --backend cli   # uses claude -p for pipeline answers + RAGAS judge
-```
+**CLI rate limiting**: `ClaudeCLI` (the judge wrapper) acquires a threading lock and sleeps 1.5s
+between subprocess calls. RAGAS scoring runs single-threaded on the cli judge — the lock already
+serializes it, so extra workers only queue and burn their timeout.
 
-**`--backend` swaps both pipeline and judge together.** There is no flag to change one without
-the other. A `cli` → `api` comparison therefore changes both the pipeline answers (Haiku via
-subprocess vs Haiku via SDK) *and* the judge (Sonnet CLI vs Sonnet API). To isolate the judge
-effect alone you would need to save generated answers from one run and re-score them with the
-other backend — the current harness does not support this.
+**RAGAS judge is always Sonnet 4.6, the pipeline is always Haiku 4.5** — using the answer-generating
+model as its own judge would inflate faithfulness.
 
-**CLI rate limiting**: `ClaudeCLI` (the RAGAS judge wrapper) acquires a threading lock and sleeps
-1.5s between subprocess calls. RAGAS runs with `max_workers=4`; without the lock, concurrent
-`claude -p` processes exhaust Claude Code's per-session concurrency budget.
+**You do not need a flag to isolate the judge for the context metrics — they are already isolated.**
+RAGAS's `context_precision` and `context_recall` declare `evaluation_mode=qcg` (question, contexts,
+ground_truth). **The answer is not an input.** So swapping the answering model cannot move them by
+any mechanism, and a cross-backend run *is* a valid judge-only comparison for those two. Only
+`faithfulness` and `answer_relevancy` (`qac`) read the answer, and those are the ones a shared
+`--backend` flag confounds — which is what `--answer-backend` / `--judge-backend` now separate.
 
-**RAGAS judge is always Sonnet 4.6, not Haiku** — using the same model that generates answers as
-the judge would inflate faithfulness scores. Sonnet evaluates Haiku's output.
+
+### 🚨 Every `claude -p` call must run from a neutral cwd (`_CLI_CWD`)
+
+`claude -p` inherits the working directory and loads that project's CLAUDE.md. Launched from the
+repo root, **both** the judge and the answerer read this file while being evaluated by it.
+
+- **The judge** could recite the value of the metric it was computing (`context_recall = 0.4094`).
+- **The answerer** is worse in one way: this file says *"the retrieved chunks genuinely lack the
+  figures"* and counts how many answers carry a "not available" disclaimer. A Haiku primed with
+  that is being told to produce the very failure the eval measures — a self-fulfilling prophecy in
+  the exact mode under test.
+
+Both now run with `cwd=_CLI_CWD` (an empty temp dir). The `api` backend was never affected.
+
+**Neither the scoring of a run, nor the answers it grades, may depend on what the repo says about
+that run.**
 
 ## Eval harness
 48 QA pairs across 6 companies (Apple, Amazon, Meta, ExxonMobil, Walmart, JPMorgan Chase),
@@ -250,16 +276,27 @@ and chunks contain 2 of them, recall = 0.67.
 | ~~v2_k8~~ | ~~0.8287~~ | ~~0.4553~~ | ~~0.3264~~ | ~~0.3105~~ | 🚨 contaminated judge — do not cite |
 | ~~v3_chunkfix~~ | ~~0.8671~~ | ~~0.4791~~ | ~~0.3243~~ | ~~0.3125~~ | 🚨 contaminated judge — do not cite |
 | ~~v3_hybrid~~ | ~~0.8568~~ | ~~0.6680~~ | ~~0.3891~~ | ~~0.4094~~ | 🚨 contaminated judge — do not cite |
-| **v4_dense** | 0.8021 | 0.4575 | 0.3572 | 0.3069 | ✅ clean judge, k=8, split (fixed), **dense** |
-| **v4_hybrid** | 0.8429 ⚠️ | **0.6129** | **0.4367** | **0.3991** | ✅ clean judge (cli), k=8, split (fixed), **hybrid** |
-| **v4_hybrid_api** | **0.8648** | **0.6237** | 0.3882 | **0.5107** | ✅ clean judge (api), k=8, split (fixed), **hybrid** |
+| v4_dense | 🚨 0.8021 | 🚨 0.4575 | ✅ 0.3572 | ✅ 0.3069 | cli judge (clean), **cli answerer (contaminated)**, dense |
+| v4_hybrid | 🚨 0.8429 | 🚨 0.6129 | ✅ **0.4367** | ✅ **0.3991** | cli judge (clean), **cli answerer (contaminated)**, hybrid |
+| **v4_hybrid_api** | ✅ **0.8648** | ✅ **0.6237** | ✅ 0.3882 | ✅ **0.5107** | ✅✅ api judge **and** api answerer — the only fully clean run |
 
-**`v4_dense` → `v4_hybrid` is the trustworthy experiment.** Same ingestion, same isolated judge,
-same k=8; only `--mode` differs. All metrics 48/48 except the one noted below.
+**`v4_dense` → `v4_hybrid` is the trustworthy experiment — for the context metrics only.**
+Same ingestion, same isolated judge, same k=8; only `--mode` differs.
 
-| | context_recall | context_precision | answer_relevancy |
-|---|---|---|---|
-| **hybrid over dense** | **+0.0922** | **+0.0795** | **+0.1554** |
+| | context_recall | context_precision | answer_relevancy | faithfulness |
+|---|---|---|---|---|
+| **hybrid over dense** | ✅ **+0.0922** | ✅ **+0.0795** | 🚨 +0.1554 | 🚨 +0.0408 |
+
+🚨 **The v4 answerer was still contaminated.** `_CLI_CWD` was applied to the judge but not to
+`_answer_question_cli`, so the Haiku *writing* the answers was reading this file — which says
+"the retrieved chunks genuinely lack the figures". Fixed now, but it means **`faithfulness` and
+`answer_relevancy` on every cli run, v4 included, are not trustworthy.**
+
+✅ **The context metrics are unaffected and the hybrid conclusion stands.** `context_precision`
+and `context_recall` are computed from question + contexts + ground_truth — **the answer is not
+an input**, so no amount of answerer contamination can move them, and the v4 judge was isolated.
+The retrieval-level evidence (figure coverage 34.7% → 46.2%, `apple_005` rank 80 → 6) uses no LLM
+at all and independently agrees.
 
 ⚠️ `v4_hybrid` faithfulness covers 46/48. This is **not** an infrastructure failure — judge
 subprocess failures were zero. RAGAS itself emits `NaN` when an answer yields no extractable
@@ -277,15 +314,32 @@ pipeline LLM *and* the RAGAS judge swap together — see "LLM backend selection"
 | v4_hybrid_api (api) | **0.8648** 48/48 | **0.6237** | 0.3882 | **0.5107** |
 | api − cli | +0.0219 | +0.0108 | −0.0485 | **+0.1116** |
 
-The API judge scores `context_recall` substantially higher (+0.1116) and `context_precision`
-lower (−0.0485). Both metrics are LLM-judged (precision: "is this chunk relevant?"; recall:
-"does the context cover this ground-truth claim?"), so the judge's calibration affects them
-directly. The magnitude of the recall gap suggests the API judge is more lenient at
-claim-matching, or the API pipeline generates answers that steer RAGAS differently.
+**The gap is 100% judge calibration — the answering model cannot be responsible.** RAGAS declares
+`context_precision` and `context_recall` as `evaluation_mode=qcg` (question, contexts,
+ground_truth): the answer is **not an input**. So although `--backend api` swapped the answerer
+*and* the judge together, neither context metric can see the answerer. "The API pipeline generates
+answers that steer RAGAS differently" is ruled out for exactly these two metrics.
 
-**Do not mix cli and api runs in the same A/B comparison.** The backend gap on recall
-(+0.1116) is larger than the hybrid-over-dense gain (+0.0922 on a clean cli judge), so a
-naive cross-backend comparison would completely confound the retrieval signal.
+Not a parsing artifact either: the cli runs logged **zero** `Failed to parse output` /
+`ValidationError` / job exceptions, so the cli judge is not silently dropping ground-truth claims
+to malformed JSON. It is genuinely grading differently.
+
+Which judge to believe: the **api** judge is raw Sonnet through the Messages API, which is the
+configuration RAGAS's prompts were written and calibrated for. The cli judge is the same Sonnet
+wrapped in Claude Code's agent harness (its own system prompt, tool scaffolding). Prefer `api` for
+any number that will be quoted; use `cli` when there is no API budget, and only compare cli-to-cli.
+
+**Do not mix cli and api runs in the same A/B comparison.** The backend gap on recall (+0.1116) is
+*larger* than the hybrid-over-dense gain (+0.0922 on a clean cli judge), so a naive cross-backend
+comparison would completely swamp the retrieval signal.
+
+🚧 **The 2×2 is incomplete — `v4_dense_api` is missing.** We have hybrid on both judges, but dense
+only on cli. So the hybrid-over-dense gain on the *api* judge is **unknown**, and 0.5107 cannot be
+read as an improvement over anything. Run this to close it (any answerer will do — the context
+metrics cannot see it):
+```bash
+python eval/run_eval.py --output v4_dense_api --backend api --mode dense
+```
 
 #### The contaminated runs, and what they did and did not distort
 
