@@ -1,5 +1,6 @@
 import os
 import subprocess
+import tempfile
 from langchain_core.documents import Document
 
 # Backend selection: explicit CLAUDE_BACKEND env var, or auto-detect from API key presence.
@@ -14,13 +15,24 @@ if _BACKEND == "api":
     import anthropic
     _client = anthropic.Anthropic()
 
+# `claude -p` inherits the working directory and loads that project's CLAUDE.md into context.
+# Run from the repo root, the model answering a user's question about a 10-K would also be
+# holding this project's engineering notes — including its Known Issues, which assert that
+# table figures are unretrievable. That is both a leak of internal docs into user-facing answers
+# and a nudge toward "not available". Spawn from an empty dir so no CLAUDE.md is in scope.
+_CLI_CWD = tempfile.mkdtemp(prefix="claude-chain-")
+
 
 def _call_claude(user_message: str, system: str | None = None, model: str = "claude-haiku-4-5-20251001") -> str:
     """Call Claude via SDK or subprocess depending on CLAUDE_BACKEND.
 
+    Both backends receive the system prompt as a system prompt — the API as the `system`
+    parameter, the CLI via --system-prompt. Concatenating it into the user turn on one backend
+    only would make the two condition the model differently on identical input.
+
     Args:
         user_message: The user turn content.
-        system: Optional system prompt (passed as system param on API, prepended on CLI).
+        system: Optional system prompt.
         model: Claude model ID.
 
     Returns:
@@ -37,13 +49,17 @@ def _call_claude(user_message: str, system: str | None = None, model: str = "cla
         response = _client.messages.create(**kwargs)
         return response.content[0].text.strip()
     else:
-        full_input = f"{system}\n\n{user_message}" if system else user_message
+        cmd = ["claude", "--model", model]
+        if system:
+            cmd += ["--system-prompt", system]
+        cmd.append("-p")
         result = subprocess.run(
-            ["claude", "--model", model, "-p"],
-            input=full_input,
+            cmd,
+            input=user_message,
             capture_output=True,
             encoding="utf-8",
             check=True,
+            cwd=_CLI_CWD,  # keep the repo's CLAUDE.md out of user-facing answers
         )
         return result.stdout.strip()
 

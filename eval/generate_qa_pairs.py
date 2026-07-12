@@ -18,6 +18,7 @@ import argparse
 import json
 import logging
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -27,6 +28,12 @@ from rag.ingest import extract_text_from_pdf
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
+
+# `claude -p` inherits the working directory and loads that project's CLAUDE.md into context.
+# This generator writes the benchmark's ground truth. Run from the repo root, the model deriving
+# "the correct answer" would also be holding this project's engineering notes on what its own
+# retrieval can and cannot find — the ground truth must come from the PDF and nothing else.
+_CLI_CWD = tempfile.mkdtemp(prefix="claude-qagen-")
 
 EVAL_DIR = Path(__file__).parent
 QA_PAIRS_PATH = EVAL_DIR / "qa_pairs.json"
@@ -111,6 +118,7 @@ def _call_claude(company: str, text: str) -> list[dict]:
             capture_output=True,
             encoding="utf-8",
             check=True,
+            cwd=_CLI_CWD,  # ground truth must come from the PDF, never from this repo's docs
         )
     except subprocess.CalledProcessError as e:
         raise RuntimeError(
