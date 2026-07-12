@@ -36,8 +36,8 @@ python eval/run_eval.py --output v2_k8
 python eval/run_eval.py --output v2_k8 --backend cli
 
 # Isolate one retrieval leg (hold ingestion + backend fixed, vary only --mode)
-python eval/run_eval.py --output v3_dense  --backend cli --mode dense
-python eval/run_eval.py --output v3_hybrid --backend cli --mode hybrid   # default
+python eval/run_eval.py --output v4_dense  --backend cli --mode dense
+python eval/run_eval.py --output v4_hybrid --backend cli --mode hybrid   # default
 ```
 
 ## Project structure
@@ -338,11 +338,11 @@ both enter the top-8 for the first time. Corpus-wide, top-8 figure coverage goes
 The chunking fix is its prerequisite, not a substitute: BM25 gets the row into the context
 window, and the repeated year header is what makes it *readable* once there.
 
-**Confirmed on the eval harness:** `v3_chunkfix` (dense) → `v3_hybrid`, same ingestion, same
-judge, same k — only `--mode` differs. context_recall **0.3125 → 0.4094**, context_precision
-0.3243 → 0.3891, and answers carrying a "not available" disclaimer fell from **23/48 to 13/48**.
+**Confirmed on the eval harness, clean judge:** `v4_dense` → `v4_hybrid`, same ingestion, same
+isolated judge, same k — only `--mode` differs. context_recall **0.3069 → 0.3991**,
+context_precision 0.3572 → 0.4367, answer_relevancy 0.4575 → 0.6129.
 
-**Still not solved:** 46.2% figure coverage / 0.4094 recall is an improvement, not a cure.
+**Still not solved:** 46.2% figure coverage / 0.3991 recall is an improvement, not a cure.
 ExxonMobil (recall 0.146) and JPMorgan (0.158) remain weak. Two levers remain, and they attack
 different halves of the problem:
 - **small-to-big retrieval** — recovers the claim coverage lost to splitting (see the eval
@@ -417,7 +417,7 @@ and falls back to other chunks. Track for future EDGAR HTML ingestion path.
    256-token limit), but return the **full parent table** to the LLM. Splitting costs recall
    because a retrieved fragment carries a slice of the statement where the old unsplit chunk
    carried all of it; this decouples what is matched on from what is returned and recovers that
-   loss without reverting the split. Targets `context_recall`, currently 0.4094. ← NEXT
+   loss without reverting the split. Targets `context_recall`, currently 0.3991. ← NEXT
 8. **Fine-tune embeddings** — PyTorch contrastive loss on financial QA pairs, compare against
    all-MiniLM-L6-v2 on the eval harness. Attacks the other half: the *dense leg* is now the weak
    one (JPMorgan 0.0%, ExxonMobil 11.4% figure coverage), and it is the leg that must cover the
