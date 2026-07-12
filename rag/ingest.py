@@ -24,6 +24,7 @@ import faiss
 import numpy as np
 import pickle
 import os
+import re
 
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 """Sentence-transformer model used for embedding chunks.
@@ -44,9 +45,14 @@ def load_embedding_model() -> SentenceTransformer:
 def _serialize_table(table: list[list]) -> str:
     """Convert a pdfplumber table (list of lists) to row-per-line text.
 
-    The first row is treated as column headers and prepended to each
-    subsequent row's values so the embedding captures column context.
-    Example output line: "2025: $416,161 | 2024: $391,035 | 2023: $383,285"
+    Each row becomes one pipe-delimited line, empty cells dropped.
+    Example output line: "Revenue | 394,328 | 391,035 | 383,285"
+
+    Column labels are deliberately NOT repeated onto each row: doing so was
+    tested (v2_tables_with_headers) and made the serialized table unreadable as
+    financial data, causing the LLM to report figures as unavailable even when
+    the right chunk was retrieved. Column context is instead supplied once, by
+    the header block that _split_table_doc repeats on every fragment.
 
     Args:
         table: Raw table from pdfplumber table.extract() — list of rows,
@@ -54,7 +60,7 @@ def _serialize_table(table: list[list]) -> str:
 
     Returns:
         Newline-separated string, one data row per line. Empty string if
-        the table has fewer than two non-empty rows.
+        the table has no non-empty rows.
     """
     if not table:
         return ""
@@ -75,6 +81,20 @@ def _serialize_table(table: list[list]) -> str:
             lines.append(" | ".join(parts))
 
     return "\n".join(lines)
+
+
+# pdfplumber groups characters into lines by baseline, merging any two runs whose
+# baselines fall within y_tolerance (default 3pt) and sorting the result by x. A
+# table title and the "(In millions)" note beside it sit ~2pt apart, so the default
+# interleaves them character by character:
+#   "CONSOLIDATED ST(AInT mEMilliEoNnsT)S OF CASH FLOWS"
+# The title is the strongest semantic signal a table chunk has — a query for a cash
+# flow figure scores against it more than against the rows — so a corrupted title
+# corrupts the whole chunk's vector. A tighter tolerance keeps the runs apart.
+_ANCHOR_Y_TOLERANCE = 1
+
+# Height of the band above a table's bounding box that is treated as its heading.
+_ANCHOR_BAND_HEIGHT = 60
 
 
 def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
@@ -112,6 +132,10 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
             }
 
             table_objs = page.find_tables()
+            # Regions now owned by a table Document. A table too small to serialize
+            # claims nothing, so its text still reaches the prose rather than being
+            # excluded from both and dropped from the corpus entirely.
+            claimed = []
 
             for table_obj in table_objs:
                 table_text = _serialize_table(table_obj.extract())
@@ -122,21 +146,28 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
                 # title prefix so the embedding has a semantic anchor alongside
                 # the structured data — without it, title and figures end up in
                 # separate chunks and neither retrieves well on its own.
+                # find_tables() draws the bounding box below the column-label row,
+                # so this band is also where a statement's year headers come from.
                 x0, top, x1, _ = table_obj.bbox
-                header_band = page.crop((x0, max(0, top - 60), x1, top))
-                header_text = header_band.extract_text()
+                band = (x0, max(0, top - _ANCHOR_BAND_HEIGHT), x1, top)
+                header_text = page.crop(band).extract_text(y_tolerance=_ANCHOR_Y_TOLERANCE)
                 if header_text and header_text.strip():
                     table_text = header_text.strip() + "\n" + table_text
+                    # The band moves onto the table chunk, it is not copied there.
+                    # Left in the prose as well, it forms a chunk carrying a statement's
+                    # title, units and year headers but none of its figures — pure topic
+                    # words, undiluted by numbers, which then outranks the table it names
+                    # and hands the LLM a heading with nothing under it.
+                    claimed.append(band)
 
                 documents.append(Document(
                     page_content=table_text,
                     metadata={**base_meta, "content_type": "table"},
                 ))
+                claimed.append(table_obj.bbox)
 
-            if table_objs:
-                bboxes = [t.bbox for t in table_objs]
-
-                def not_in_any_table(obj, _bboxes=bboxes):
+            if claimed:
+                def outside_claimed(obj, _bboxes=claimed):
                     for bbox in _bboxes:
                         if (obj.get("x0", 0) >= bbox[0] - 1 and
                                 obj.get("x1", 0) <= bbox[2] + 1 and
@@ -145,7 +176,7 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
                             return False
                     return True
 
-                text = page.filter(not_in_any_table).extract_text()
+                text = page.filter(outside_claimed).extract_text()
             else:
                 text = page.extract_text()
 
@@ -162,15 +193,63 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
 # rows near the bottom of large tables invisible to the retriever.
 _TABLE_EMBED_LIMIT = 800
 
+# Data rows of the finished fragment that are repeated as the opening rows of the
+# next one, so a row split away from its neighbours keeps some local context.
+_TABLE_ROW_OVERLAP = 1
+
+# Ceiling on the repeated header block. A table whose header cannot be found would
+# otherwise repeat most of itself onto every fragment.
+_MAX_HEADER_LINES = 6
+
+# Financial figures carry thousands separators ("111,482") or are parenthesised
+# negatives ("(794)"). Column labels ("September 27,", "2025 2024 2023") carry
+# neither. This is what separates a table's header block from its data rows.
+_DATA_FIGURE = re.compile(r"\d{1,3}(?:,\d{3})+|\(\d")
+
+
+def _is_data_line(line: str) -> bool:
+    """Report whether a serialized table line carries financial figures.
+
+    Args:
+        line: One line of a serialized table Document.
+
+    Returns:
+        True if the line holds data, False if it reads as title or column-label text.
+    """
+    return bool(_DATA_FIGURE.search(line))
+
+
+def _header_boundary(lines: list[str]) -> int:
+    """Locate the end of a table's header block.
+
+    A serialized table opens with the text found above the table's bounding box —
+    its title, units note, and column labels — and then runs into data rows. The
+    first line carrying a financial figure marks where the data begins.
+
+    Args:
+        lines: Lines of a serialized table Document, in document order.
+
+    Returns:
+        Number of leading header lines, capped at _MAX_HEADER_LINES. Zero when the
+        table opens straight into data, or when no data line is found at all.
+    """
+    for i, line in enumerate(lines):
+        if _is_data_line(line):
+            return min(i, _MAX_HEADER_LINES)
+    return 0
+
 
 def _split_table_doc(doc: Document) -> list[Document]:
     """Split a large table Document at row boundaries to stay within the
     embedding model's ~256-token input limit.
 
-    The semantic anchor line (60pt header above the table) and the column
-    header row are repeated at the top of every split so each chunk is
-    self-contained for retrieval. Tables already under the limit are
-    returned unchanged as a single-element list.
+    The table's header block — title, units, and the column labels naming each
+    period — is repeated at the top of every fragment, and the tail rows of each
+    fragment open the next one. Both matter for retrieval: without the header a
+    fragment's figures are unlabelled and the LLM cannot tell 2025 from 2024, and
+    without the overlap a row can be cut off from the section heading above it.
+
+    Tables already under the limit are returned unchanged as a single-element list.
 
     Args:
         doc: A Document with content_type="table".
@@ -182,32 +261,40 @@ def _split_table_doc(doc: Document) -> list[Document]:
         return [doc]
 
     lines = doc.page_content.splitlines()
-    if len(lines) <= 2:
-        return [doc]  # too short to split meaningfully
+    n_header = _header_boundary(lines)
+    header_lines, data_lines = lines[:n_header], lines[n_header:]
 
-    # Repeat the first two lines (semantic anchor + column header row) as a
-    # prefix in every split so each chunk knows what table and columns it covers.
-    n_header = min(2, len(lines) - 1)
-    header_prefix = "\n".join(lines[:n_header])
-    data_lines = lines[n_header:]
+    if not data_lines:
+        return [doc]
+
+    header_prefix = "\n".join(header_lines)
+    # A bulky header would crowd the data out of every fragment. Keep the title
+    # line alone rather than let the block eat more than half the budget.
+    if len(header_prefix) + 1 > _TABLE_EMBED_LIMIT // 2:
+        header_lines = header_lines[:1]
+        header_prefix = "\n".join(header_lines)
+    header_cost = len(header_prefix) + 1 if header_prefix else 0
+
+    def emit(rows: list[str]) -> Document:
+        body = "\n".join(rows)
+        content = f"{header_prefix}\n{body}" if header_prefix else body
+        return Document(page_content=content, metadata=doc.metadata)
 
     splits: list[Document] = []
     current: list[str] = []
-    current_len = len(header_prefix) + 1  # +1 for joining newline
+    current_len = header_cost
 
     for line in data_lines:
         line_len = len(line) + 1
         if current and current_len + line_len > _TABLE_EMBED_LIMIT:
-            content = header_prefix + "\n" + "\n".join(current)
-            splits.append(Document(page_content=content, metadata=doc.metadata))
-            current = []
-            current_len = len(header_prefix) + 1
+            splits.append(emit(current))
+            current = current[-_TABLE_ROW_OVERLAP:] if _TABLE_ROW_OVERLAP else []
+            current_len = header_cost + sum(len(r) + 1 for r in current)
         current.append(line)
         current_len += line_len
 
     if current:
-        content = header_prefix + "\n" + "\n".join(current)
-        splits.append(Document(page_content=content, metadata=doc.metadata))
+        splits.append(emit(current))
 
     return splits if splits else [doc]
 
