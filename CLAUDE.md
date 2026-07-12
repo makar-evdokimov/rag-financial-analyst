@@ -237,25 +237,41 @@ and chunks contain 2 of them, recall = 0.67.
 ### Eval result history
 | Run | Faithfulness | Answer Relevancy | Context Precision | Context Recall | Notes |
 |---|---|---|---|---|---|
-| v1_baseline | 0.8354 | 0.8481 | 0.6352 | 0.6580 | pdfplumber page.extract_text() only |
+| v1_baseline | 0.8354 | 0.8481 | 0.6352 | 0.6580 | api judge, k=5, unsplit tables |
 | v2_tables_with_headers | 0.8750 | 0.7536 | 0.5540 | 0.5934 | header-per-row format confused LLM |
-| v2_tables_v3 | 0.8819 | 0.8757 | 0.6603 | 0.6960 | plain pipe rows; beats baseline on all 4 |
-| v2_k8 | 0.8287 | 0.4553 | 0.3264 | 0.3105 | ⚠️ **not comparable** — see below |
+| v2_tables_v3 | 0.8819 | 0.8757 | 0.6603 | 0.6960 | api judge, k=5, **unsplit** tables |
+| v2_k8 | 0.8287 | 0.4553 | 0.3264 | 0.3105 | cli judge, k=8, split tables (broken) |
+| v3_chunkfix | 0.8671 | 0.4791 | 0.3243 | 0.3125 | cli judge, k=8, split tables (fixed), **dense** |
+| **v3_hybrid** | 0.8568 ⚠️ | **0.6680** | **0.3891** | **0.4094** | cli judge, k=8, split tables (fixed), **hybrid** |
 
-**`v2_k8` confounds three changes at once** and must not be read as a k=5→8 result:
-1. k=5 → 8 (`1d5476b`)
-2. table splitting at 800 chars (`27ac340`) ← the actual cause of the collapse
-3. backend api → cli (first run scored by the `claude -p` judge)
+⚠️ `v3_hybrid` faithfulness scored only **46/48** pairs — the coverage warning fired. A 46-pair
+mean is not comparable to a 48-pair mean; treat that one cell as unknown, not as a regression.
+The other three metrics scored 48/48. This is exactly what `n_scored` exists to surface.
 
-All 48 pairs scored, no NaNs — the numbers are real, the *attribution* is what's confounded.
-`context_precision` and `context_recall` do not depend on the answer-generating backend at all
-(they are computed from question + contexts + ground_truth), so their halving is attributable to
-change 2. 24 of 48 answers scored `answer_relevancy` 0.0 — RAGAS zeroes noncommittal answers —
-and 18 contain an explicit "not available" / "cannot determine" disclaimer, because the retrieved
-chunks genuinely lack the figures. Verified by hand: for `apple_005` not one of the 8 retrieved
-chunks contains the string "operating activities".
+**The clean experiment is `v3_chunkfix` → `v3_hybrid`.** Same ingestion, same `cli` judge, same
+k=8; only `--mode` differs. So the +0.097 context_recall is attributable to the retriever and
+nothing else. Answers carrying a "not available" disclaimer fell from 23/48 to 13/48.
 
-To isolate k, re-run against a fixed ingestion on a single backend.
+**`v3_chunkfix` → the chunking fix alone moved context_recall by +0.002.** Necessary but not
+sufficient: it makes a retrieved table *readable*, it cannot make it *retrievable*. See Issue #0.
+
+#### Why `v2_tables_v3` (0.6960) still beats `v3_hybrid` (0.4094)
+
+**Not** because the old chunking was better. CLAUDE.md used to blame the `v2_k8` collapse on
+table splitting being *broken*; that was wrong — splitting is now fixed and recall did not move.
+
+The mechanism is **content per chunk**, not header handling. Before splitting, a table was a
+single chunk of up to 2,290 chars, so retrieving it pulled the *entire financial statement* into
+the context — every row, every figure. After splitting, a retrieved fragment carries ~800 chars,
+i.e. a *slice*. Same retrieval, fewer ground-truth claims covered, lower recall.
+
+Splitting is nonetheless mandatory (765 tokens will never fit a 256-token embedder), so the
+resolution is **not to revert it** but to decouple what is *matched on* from what is *returned*:
+small-to-big retrieval — embed and rank the small fragments, hand the LLM the full parent table.
+That targets `context_recall` directly and is the strongest remaining lever alongside fine-tuning.
+
+`v2_tables_v3` also used the **api** judge and k=5, so it is not a clean comparison in any case.
+Re-run it on the `cli` judge before treating 0.6960 as a target to beat.
 
 ## ⚠️ Known issues — do NOT re-introduce these patterns
 
@@ -295,9 +311,17 @@ both enter the top-8 for the first time. Corpus-wide, top-8 figure coverage goes
 The chunking fix is its prerequisite, not a substitute: BM25 gets the row into the context
 window, and the repeated year header is what makes it *readable* once there.
 
-**Still not solved:** 46.2% coverage is an improvement, not a cure. JPMorgan (16.7%) and
-ExxonMobil (23.3%) remain weak. Fine-tuned embeddings (build step 7) target the dense leg's
-vocabulary gap directly and are the next lever.
+**Confirmed on the eval harness:** `v3_chunkfix` (dense) → `v3_hybrid`, same ingestion, same
+judge, same k — only `--mode` differs. context_recall **0.3125 → 0.4094**, context_precision
+0.3243 → 0.3891, and answers carrying a "not available" disclaimer fell from **23/48 to 13/48**.
+
+**Still not solved:** 46.2% figure coverage / 0.4094 recall is an improvement, not a cure.
+ExxonMobil (recall 0.146) and JPMorgan (0.158) remain weak. Two levers remain, and they attack
+different halves of the problem:
+- **small-to-big retrieval** — recovers the claim coverage lost to splitting (see the eval
+  history section); targets `context_recall` directly
+- **fine-tuned embeddings** (build step 7) — targets the dense leg's vocabulary gap, which BM25
+  cannot cover
 
 What the chunking fix did buy, for the record: the answer fragment went from cosine 0.3114 and
 **not in the top 50** (unsplit) to 0.4311 at rank 80/652 — plus correct year headers on every
@@ -362,11 +386,16 @@ and falls back to other chunks. Track for future EDGAR HTML ingestion path.
 6. ✅ **Hybrid retrieval** — BM25 + FAISS fused by weighted RRF. This was **the fix for Known
    Issue #0**: dense retrieval alone cannot surface a numeric table against a natural-language
    question, no matter how well the table is chunked. Top-8 figure coverage 34.7% → 46.2%.
-7. **Fine-tune embeddings** — PyTorch contrastive loss on financial QA pairs, compare against
-   all-MiniLM-L6-v2 on the eval harness. Now the highest-value lever: hybrid lifted coverage to
-   46.2% but the *dense leg* is still the weak one (JPMorgan 0.0%, ExxonMobil 11.4%), and it is
-   the leg that handles the synonym gap BM25 cannot. ← NEXT
-8. **AWS deployment** — S3 for PDFs/indexes, SageMaker Training Job for fine-tuning,
+7. **Small-to-big retrieval** — match and rank on the 800-char fragments (they embed within the
+   256-token limit), but return the **full parent table** to the LLM. Splitting costs recall
+   because a retrieved fragment carries a slice of the statement where the old unsplit chunk
+   carried all of it; this decouples what is matched on from what is returned and recovers that
+   loss without reverting the split. Targets `context_recall`, currently 0.4094. ← NEXT
+8. **Fine-tune embeddings** — PyTorch contrastive loss on financial QA pairs, compare against
+   all-MiniLM-L6-v2 on the eval harness. Attacks the other half: the *dense leg* is now the weak
+   one (JPMorgan 0.0%, ExxonMobil 11.4% figure coverage), and it is the leg that must cover the
+   synonym gap BM25 structurally cannot.
+9. **AWS deployment** — S3 for PDFs/indexes, SageMaker Training Job for fine-tuning,
    FastAPI serving layer
 
 ## What NOT to do
