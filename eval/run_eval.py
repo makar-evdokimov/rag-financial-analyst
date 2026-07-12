@@ -139,6 +139,15 @@ class ClaudeAPI(BaseChatModel):
         return "claude-api"
 
 
+# A judge call that raises becomes a NaN score, so a subprocess that merely ran slow silently
+# removes a pair from the aggregate. Observed judge calls run 20-45s but tail past 120s under
+# load, which is what left v3_hybrid's faithfulness covering only 46/48 pairs. Give the call
+# real headroom and retry a failure once, rather than discarding the pair.
+# Stays under RAGAS's own RunConfig(timeout=600) for the cli backend.
+_JUDGE_TIMEOUT = 300
+_JUDGE_ATTEMPTS = 2
+
+
 class ClaudeCLI(BaseChatModel):
     """LangChain chat model backed by claude -p subprocess (claude-sonnet-4-6 as RAGAS judge).
 
@@ -156,34 +165,65 @@ class ClaudeCLI(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         system: Optional[str] = None
-        conv_parts: List[str] = []
+        turns: List[tuple[str, str]] = []
         for msg in messages:
             if isinstance(msg, SystemMessage):
                 system = str(msg.content)
+            elif isinstance(msg, AIMessage):
+                turns.append(("Assistant", str(msg.content)))
             else:
-                conv_parts.append(str(msg.content))
+                turns.append(("Human", str(msg.content)))
 
-        full_input = "\n\n".join(
-            p for p in ([system] if system else []) + conv_parts if p
-        )
+        # `claude -p` takes one prompt on stdin, so a system message must go to the
+        # --system-prompt flag rather than being concatenated into the user turn — otherwise
+        # the two backends condition the judge differently on the same input. Likewise, a
+        # multi-turn exchange has to be labelled or the turn boundaries vanish.
+        #
+        # RAGAS 0.1 in fact sends exactly one HumanMessage per call (verified: 12/12 calls,
+        # no SystemMessage, no AIMessage — its few-shot examples are inlined as text), so both
+        # branches below are latent today and the single-turn path is byte-identical to the
+        # API path. They exist so the backends cannot silently diverge if that changes.
+        if len(turns) == 1 and turns[0][0] == "Human":
+            full_input = turns[0][1]
+        else:
+            full_input = "\n\n".join(f"{role}: {content}" for role, content in turns)
 
-        # Sleep before acquiring the lock so other threads aren't blocked during the
-        # wait. The lock itself only guards the subprocess launch.
-        time.sleep(1.5)
-        with _cli_lock:
-            result = subprocess.run(
-                ["claude", "--model", self.model_id, "-p"],
-                input=full_input,
-                capture_output=True,
-                encoding="utf-8",
-                check=True,
-                timeout=120,
-                cwd=_JUDGE_CWD,  # keep this project's CLAUDE.md out of the judge's context
-            )
+        cmd = ["claude", "--model", self.model_id]
+        if system:
+            cmd += ["--system-prompt", system]
+        cmd.append("-p")
 
-        return ChatResult(
-            generations=[ChatGeneration(message=AIMessage(content=result.stdout.strip()))]
-        )
+        last_error: Exception | None = None
+        for attempt in range(1, _JUDGE_ATTEMPTS + 1):
+            # Sleep before acquiring the lock so other threads aren't blocked during the
+            # wait. The lock itself only guards the subprocess launch.
+            time.sleep(1.5)
+            try:
+                with _cli_lock:
+                    result = subprocess.run(
+                        cmd,
+                        input=full_input,
+                        capture_output=True,
+                        encoding="utf-8",
+                        check=True,
+                        timeout=_JUDGE_TIMEOUT,
+                        cwd=_JUDGE_CWD,  # keep this project's CLAUDE.md out of the judge's context
+                    )
+                return ChatResult(
+                    generations=[ChatGeneration(message=AIMessage(content=result.stdout.strip()))]
+                )
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+                last_error = exc
+                logger.warning(
+                    "Judge call failed (attempt %d/%d): %s",
+                    attempt, _JUDGE_ATTEMPTS, type(exc).__name__,
+                )
+
+        # Out of attempts. Raising yields a NaN, which n_scored will surface as reduced
+        # coverage — a visible gap, never a silently shrunken denominator.
+        raise RuntimeError(
+            f"claude -p judge failed after {_JUDGE_ATTEMPTS} attempts"
+        ) from last_error
 
     @property
     def _llm_type(self) -> str:
