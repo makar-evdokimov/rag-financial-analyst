@@ -51,7 +51,7 @@ from ragas.metrics import (
 
 from rag.chain import SYSTEM_PROMPT, format_context
 from rag.ingest import load_embedding_model
-from rag.retriever import retrieve
+from rag.retriever import retrieve, RETRIEVAL_MODES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -252,6 +252,7 @@ def run_rag_pipeline(
     pairs: list[dict],
     model,
     answer_fn: Callable[[str, list], str],
+    mode: str = "hybrid",
 ) -> list[dict]:
     """Run each QA pair through retrieve + answer_fn.
 
@@ -262,6 +263,8 @@ def run_rag_pipeline(
         model: Loaded SentenceTransformer instance.
         answer_fn: Callable (query, chunks) -> answer string. Pass
                    _answer_question_api or _answer_question_cli.
+        mode: Retrieval mode — "hybrid", "dense", or "bm25". Holding the ingestion and
+              the backend fixed and varying only this isolates the retriever's effect.
 
     Returns:
         List of result dicts ready for RAGAS, each containing:
@@ -273,7 +276,7 @@ def run_rag_pipeline(
         question = pair["question"]
         logger.info("Running [%s] %s...", pair["id"], question[:70])
         try:
-            chunks = retrieve(query=question, company_name=company, model=model, k=8)
+            chunks = retrieve(query=question, company_name=company, model=model, k=8, mode=mode)
             answer = answer_fn(question, chunks)
             rows.append({
                 "id": pair["id"],
@@ -377,7 +380,7 @@ def run_smoke_test(backend: str = "api") -> None:
     print(f"\nSmoke test passed — {len(rows)}/{len(sample)} pairs completed.")
 
 
-def run_eval(output_name: str | None = None, backend: str = "api") -> None:
+def run_eval(output_name: str | None = None, backend: str = "api", mode: str = "hybrid") -> None:
     """Run the full eval pipeline and write results to eval/results/.
 
     Args:
@@ -385,17 +388,18 @@ def run_eval(output_name: str | None = None, backend: str = "api") -> None:
                      'v1_baseline_YYYY-MM-DD'.
         backend: 'api' uses Anthropic SDK for pipeline + RAGAS judge (default);
                  'cli' uses claude -p subprocess for both.
+        mode: Retrieval mode — 'hybrid' (default), 'dense', or 'bm25'.
     """
     pairs = load_qa_pairs(QA_PAIRS_PATH)
     if not pairs:
         logger.error("qa_pairs.json is empty — populate it before running eval.")
         return
 
-    logger.info("Loaded %d QA pairs [backend=%s]", len(pairs), backend)
+    logger.info("Loaded %d QA pairs [backend=%s, mode=%s]", len(pairs), backend, mode)
 
     model = load_embedding_model()
     answer_fn = _answer_question_api if backend == "api" else _answer_question_cli
-    rows = run_rag_pipeline(pairs, model, answer_fn=answer_fn)
+    rows = run_rag_pipeline(pairs, model, answer_fn=answer_fn, mode=mode)
 
     if not rows:
         logger.error("No results produced — ensure FAISS indexes exist in data/indexes/")
@@ -468,6 +472,7 @@ def run_eval(output_name: str | None = None, backend: str = "api") -> None:
         "n_pairs": len(rows),
         "n_scored": scored_counts,
         "backend": backend,
+        "retrieval_mode": mode,
         "metrics": aggregate,
         "per_question": per_question,
     }
@@ -497,8 +502,13 @@ if __name__ == "__main__":
         "--backend", choices=["api", "cli"], default="api",
         help="LLM backend: 'api' uses Anthropic SDK (default), 'cli' uses claude -p subprocess",
     )
+    parser.add_argument(
+        "--mode", choices=list(RETRIEVAL_MODES), default="hybrid",
+        help="Retrieval mode: 'hybrid' (default) fuses BM25 + FAISS; 'dense' and 'bm25' "
+             "run a single leg, for measuring each separately",
+    )
     args = parser.parse_args()
     if args.smoke:
         run_smoke_test(backend=args.backend)
     else:
-        run_eval(output_name=args.output, backend=args.backend)
+        run_eval(output_name=args.output, backend=args.backend, mode=args.mode)
