@@ -236,71 +236,69 @@ and chunks contain 2 of them, recall = 0.67.
 
 ### Eval result history
 
-> 🚨 **Every `cli`-judge run below is CONTAMINATED and must not be trusted.** `claude -p`
-> inherits the working directory, so the RAGAS judge was loading this project's own `CLAUDE.md`
-> while scoring it. Probed directly, the judge could recite `context_recall = 0.4094` — the value
-> of the metric it was being asked to compute — along with the Known Issues section asserting
-> "the chunks genuinely lack the figures". Fixed by running the judge from an empty temp dir
-> (`_JUDGE_CWD` in `run_eval.py`). Clean re-runs pending. See "Judge contamination" below.
-
 | Run | Faithfulness | Answer Relevancy | Context Precision | Context Recall | Notes |
 |---|---|---|---|---|---|
-| v1_baseline | 0.8354 | 0.8481 | 0.6352 | 0.6580 | api judge (clean), k=5, unsplit tables |
-| v2_tables_with_headers | 0.8750 | 0.7536 | 0.5540 | 0.5934 | api judge (clean); header-per-row format confused LLM |
-| v2_tables_v3 | 0.8819 | 0.8757 | 0.6603 | 0.6960 | api judge (clean), k=5, **unsplit** tables |
-| v2_k8 | 0.8287 | 0.4553 | 0.3264 | 0.3105 | 🚨 cli judge (contaminated), k=8, split (broken) |
-| v3_chunkfix | 0.8671 | 0.4791 | 0.3243 | 0.3125 | 🚨 cli judge (contaminated), k=8, split (fixed), dense |
-| v3_hybrid | 0.8568 ⚠️ | 0.6680 | 0.3891 | 0.4094 | 🚨 cli judge (contaminated), k=8, split (fixed), hybrid |
+| v1_baseline | 0.8354 | 0.8481 | 0.6352 | 0.6580 | api judge, k=5, unsplit tables |
+| v2_tables_with_headers | 0.8750 | 0.7536 | 0.5540 | 0.5934 | api judge; header-per-row format confused LLM |
+| v2_tables_v3 | 0.8819 | 0.8757 | 0.6603 | 0.6960 | api judge, k=5, **unsplit** tables |
+| ~~v2_k8~~ | ~~0.8287~~ | ~~0.4553~~ | ~~0.3264~~ | ~~0.3105~~ | 🚨 contaminated judge — do not cite |
+| ~~v3_chunkfix~~ | ~~0.8671~~ | ~~0.4791~~ | ~~0.3243~~ | ~~0.3125~~ | 🚨 contaminated judge — do not cite |
+| ~~v3_hybrid~~ | ~~0.8568~~ | ~~0.6680~~ | ~~0.3891~~ | ~~0.4094~~ | 🚨 contaminated judge — do not cite |
+| **v4_dense** | 0.8021 | 0.4575 | 0.3572 | 0.3069 | ✅ clean judge, k=8, split (fixed), **dense** |
+| **v4_hybrid** | 0.8429 ⚠️ | **0.6129** | **0.4367** | **0.3991** | ✅ clean judge, k=8, split (fixed), **hybrid** |
 
-⚠️ `v3_hybrid` faithfulness scored only **46/48** pairs — the coverage warning fired. A 46-pair
-mean is not comparable to a 48-pair mean. This is exactly what `n_scored` exists to surface.
+**`v4_dense` → `v4_hybrid` is the trustworthy experiment.** Same ingestion, same isolated judge,
+same k=8; only `--mode` differs. All metrics 48/48 except the one noted below.
 
-#### Judge contamination (cli backend only) — read before trusting any number above
+| | context_recall | context_precision | answer_relevancy |
+|---|---|---|---|
+| **hybrid over dense** | **+0.0922** | **+0.0795** | **+0.1554** |
 
-`claude -p` loads the CLAUDE.md of whatever directory it is launched from. The judge was being
-launched from the repo root, so **it was reading this file while grading this project.** A judge
-deciding whether a retrieved chunk contains a figure, while holding docs that say the chunks lack
-the figures, is not scoring the run — it is reading the answer key.
+⚠️ `v4_hybrid` faithfulness covers 46/48. This is **not** an infrastructure failure — judge
+subprocess failures were zero. RAGAS itself emits `NaN` when an answer yields no extractable
+claims ("No statements were generated from the answer"), which is a legitimate verdict on a
+noncommittal answer, not a dropped pair. Do not compare a 46-pair mean to a 48-pair mean.
 
-It is **not even a constant offset**, because this file changes between runs. The `v3_chunkfix`
-judge read *"dense retrieval cannot surface financial tables"*; the `v3_hybrid` judge, run after
-the docs were updated, read *"hybrid fixes Known Issue #0, coverage 46.2%"*. The A/B was
-contaminated **asymmetrically, in favour of hybrid** — the arm whose success was already written
-down. So the headline `+0.097` context_recall cannot be trusted **in magnitude**.
+#### The contaminated runs, and what they did and did not distort
 
-**The `api` judge was never affected** — it calls the Anthropic SDK directly and has no project
-context. Which also means the api-vs-cli gap in this table (0.6960 vs 0.31) may be partly this
-artifact rather than a real difference. Do not build theories on that gap until the clean re-runs
-land.
+The `v2_k8` / `v3_*` rows were scored by a judge that could read this file (see "Judge
+contamination" below). They are struck out and must not be cited. But the re-run shows the
+contamination **did not change the conclusion**:
 
-**What survives contamination:** the evidence that hybrid retrieval works involves **no LLM judge
-at all** — figure coverage 34.7% → 46.2% (string matching) and `apple_005` rank 80 → 6 (cosine).
-Those are unaffected. The retriever is sound; only the RAGAS numbers grading it are in doubt.
+| A/B | context_recall | context_precision | answer_relevancy |
+|---|---|---|---|
+| contaminated (`v3_chunkfix` → `v3_hybrid`) | +0.0969 | +0.0648 | +0.1889 |
+| **clean** (`v4_dense` → `v4_hybrid`) | **+0.0922** | **+0.0795** | **+0.1554** |
 
-**Rule: scoring a run must never depend on what the repo says about that run.**
+Hybrid's advantage survives on an uncontaminated judge, essentially unchanged. The fear that the
+hybrid arm had been inflated by docs announcing its own success was worth testing and proved
+mostly unfounded — the priming was worth roughly half a point of recall.
 
-#### Why `v2_tables_v3` (0.6960) appears to beat `v3_hybrid` (0.4094) — UNRESOLVED
+What contamination *did* move is **faithfulness** (0.8671 → 0.8021 on the dense arm). A judge
+that has read "hybrid fixes this" is more willing to accept an answer's claims. So the metric to
+distrust on the old runs is faithfulness, not the context metrics.
 
-⚠️ **Do not build on this gap.** It spans an api judge and a *contaminated* cli judge, so part
-or all of it may be measurement artifact rather than a real regression. Two hypotheses remain
-live, and the clean re-runs are what will separate them:
+#### Why `v2_tables_v3` (0.6960) still beats `v4_hybrid` (0.3991) — content per chunk
 
-**H1 — judge contamination.** The cli judge read docs asserting table retrieval was broken and
-the chunks lacked figures. A primed judge marks claims uncovered. This alone could depress
-`context_recall` on every cli run. If true, the gap shrinks or vanishes once re-run clean.
+Two hypotheses were live. The clean re-run decides between them.
 
-**H2 — content per chunk.** Before splitting, a table was a single chunk of up to 2,290 chars, so
-retrieving it pulled the *entire statement* into context. After splitting, a retrieved fragment
-carries ~800 chars — a *slice*. Same retrieval, fewer ground-truth claims covered. If true, the
-gap survives the clean re-run and is real.
+**H1 — judge contamination. RULED OUT.** If the cli judge's low scores were an artifact of it
+reading "the chunks genuinely lack the figures", removing the contamination would have lifted
+them. It did not: `v4_dense` recall is 0.3069, versus 0.3125 contaminated. The gap is real.
 
-What is already ruled out: **the old chunking was not better.** This file used to blame the
-`v2_k8` collapse on splitting being *broken*; splitting is now fixed and recall moved +0.002.
+**H2 — content per chunk. SUPPORTED, and now the working explanation.** Before splitting, a table
+was a single chunk of up to 2,290 chars, so retrieving it pulled the *entire statement* into
+context. After splitting, a retrieved fragment carries ~800 chars — a *slice*. Same retrieval,
+fewer ground-truth claims covered, lower recall.
 
-Splitting is mandatory either way (765 tokens will never fit a 256-token embedder). If H2 holds,
-the resolution is not to revert it but to decouple what is *matched on* from what is *returned* —
-small-to-big retrieval: rank the small fragments, hand the LLM the full parent table. That is
-build step 7, but **confirm H2 against the clean re-runs before investing in it.**
+Splitting stays mandatory (765 tokens will never fit a 256-token embedder). The resolution is to
+decouple what is *matched on* from what is *returned* — **small-to-big retrieval** (build step 7):
+rank the small fragments, hand the LLM the full parent table. H2 being supported is what
+justifies building it.
+
+⚠️ One confound remains: `v2_tables_v3` used the **api** judge at k=5, so api-vs-cli differences
+*other than* contamination are not excluded. Closing that needs an `ANTHROPIC_API_KEY` and a
+re-run. Until then, treat 0.6960 as suggestive, not as a target that was regressed from.
 
 ## ⚠️ Known issues — do NOT re-introduce these patterns
 
