@@ -78,15 +78,20 @@ rag-financial-analyst/
 ```
 PDF
 → pdfplumber find_tables(): extract table objects per page
-    → _serialize_table(): pipe-delimited rows (header text prepended as semantic anchor)
+    → _serialize_table(): pipe-delimited rows
+    → 60pt anchor band above the bbox, read at y_tolerance=1, prepended as title + column labels
     → one Document per table, content_type="table"
-→ pdfplumber extract_text() on non-table page area
+→ pdfplumber extract_text() on the page area outside BOTH table bboxes and anchor bands
     → one Document per page, content_type="text"
 → chunk_documents():
-    → tables: split at row boundaries when > 800 chars (_split_table_doc); see Known Issue #0
+    → tables: split at row boundaries when > 800 chars (_split_table_doc), repeating the
+      detected header block and overlapping one row per fragment
     → prose: RecursiveCharacterTextSplitter (chunk_size=500, overlap=50)
 → sentence-transformers encode all chunks → FAISS IndexFlatL2 → saved to disk
 ```
+
+The anchor band is excluded from the prose area, not merely copied onto the table — see
+"The anchor band" below for why that matters.
 
 Each chunk carries metadata: `company`, `page` (1-indexed), `source` (filename), `content_type`, `chunk_index`.
 
@@ -96,18 +101,40 @@ Each chunk carries metadata: `company`, `page` (1-indexed), `source` (filename),
 Revenue | 394,328 | 391,035 | 383,285
 Operating income | 123,216 | 119,437 | 114,301
 ```
+### The anchor band (`_ANCHOR_BAND_HEIGHT = 60`, `_ANCHOR_Y_TOLERANCE = 1`)
 The 60pt text band directly above the table bounding box is prepended as a title line — this
 "semantic anchor" keeps the table title co-located with its figures in the embedding, so a query
 for "net sales by segment" retrieves the right table rather than nearby prose.
 
-### Table splitting (`_split_table_doc`, `_TABLE_EMBED_LIMIT = 800`)
-Tables **are** split, at row boundaries, when they exceed 800 chars. This was introduced in
-`27ac340` to address the embedding-truncation issue below. The largest *unsplit* table in the
-corpus is 2,290 chars (Apple's cash flow statement) — not 1,989 as previously documented.
+`find_tables()` draws the bbox *below* the column-label row, so for a financial statement this
+band is also the only place the year headers (`September 27, ... | 2025 2024 2023`) come from.
+They are not in the table object at all.
 
-**Both the split and unsplit paths are currently broken.** This is the top open problem; see
-"Table retrieval is broken in both modes" under Known Issues. Do not assume table figures are
-retrievable until that is fixed.
+**The band is moved onto the table chunk, not copied.** Its bbox is added to the exclusion list
+used for prose extraction. Leaving it in the prose as well (the behaviour before `[this fix]`)
+produced one decoy chunk per statement carrying the title, units and year headers but *none of
+the figures* — pure topic words with no numeric dilution, which outranked the very table it named.
+It was the top hit for `apple_005` at cosine 0.7205, handing the LLM a heading with nothing under
+it. Removing it dropped Apple from 693 to 652 chunks.
+
+**Read the band with `y_tolerance=1`.** pdfplumber groups characters into lines by baseline and
+merges runs within `y_tolerance` (default 3), sorting the merged result by x. A table title and
+the `(In millions)` note beside it sit ~2pt apart, so the default interleaves them character by
+character into `CONSOLIDATED ST(AInT mEMilliEoNnsT)S OF CASH FLOWS`. This was mistaken for an OCR
+artifact; it is a line-grouping parameter. `y_tolerance=1` eliminates it corpus-wide (Microsoft
+4 garbled lines → 0, JPMorgan 2 → 0, Apple and ExxonMobil 1 → 0, no regression elsewhere).
+
+### Table splitting (`_split_table_doc`, `_TABLE_EMBED_LIMIT = 800`)
+Tables **are** split, at row boundaries, when they exceed 800 chars. Splitting is mandatory: the
+largest unsplit table in the corpus (Apple's cash flow statement, 2,290 chars) is 765 tokens and
+`all-MiniLM-L6-v2` truncates at 256, so two-thirds of it would never reach the vector.
+
+Every fragment repeats the table's **header block** and overlaps one data row with the fragment
+before it. The header block is found by `_header_boundary()`, which scans for the first line
+carrying a financial figure (thousands separator, or a parenthesised negative) and treats
+everything above it as title + column labels. This replaced a hardcoded `lines[:2]`, which took
+the title and the units note and left every fragment after the first with unlabelled columns —
+the LLM could not tell 2025 from 2024.
 
 ## Query pipeline (v2)
 ```
@@ -192,38 +219,40 @@ To isolate k, re-run against a fixed ingestion on a single backend.
 
 ## ⚠️ Known issues — do NOT re-introduce these patterns
 
-**0. Table retrieval is broken in both modes — TOP OPEN PROBLEM**
+**0. Dense retrieval cannot surface financial tables — TOP OPEN PROBLEM**
 
-Measured on Apple's cash flow statement (page 36), query `apple_005`. Ground truth needs
-`Cash generated by operating activities | 111,482 | 118,254`.
+**This was previously filed as a table-chunking bug. That diagnosis was wrong.** Chunking *was*
+broken, and is now fixed (see "Table splitting" above), but fixing it did not restore recall.
+The chunking defects were masking the real blocker.
 
-| Mode | What happens | Result |
+Measured on Apple's cash flow statement (page 36), query `apple_005`, which needs
+`Cash generated by operating activities | 111,482 | 118,254`. After the chunking fix, against
+the full 652-chunk Apple index:
+
+| Chunk | Cosine | Rank |
 |---|---|---|
-| Split at 800 (`27ac340`, current) | Figure row lands in fragment 2; fragment 2 loses the year header | chunk retrieved, figures absent → `context_recall` 0.3105 |
-| No split (`_TABLE_EMBED_LIMIT=2500`, tested) | Table is one 2,290-char chunk holding everything | **not in top-50**; top-8 are all prose |
+| p45 prose — `"2023, respectively."` | 0.6876 | 1 |
+| p29 prose — generic risk-factor boilerplate | 0.6156 | 2 |
+| **cash flow fragment holding the answer row** | **0.4311** | **80 / 652** |
 
-Reverting the split does **not** restore recall — it trades one failure for another. Two causes,
-both confirmed by measurement:
+The top-8 is still entirely prose. `all-MiniLM-L6-v2` scores generic *financial-document
+topicality*, not answer-bearing content: it rates the vacuous fragment `"2023, respectively."`
+at 0.69 while rating a clean, correctly-headed `Cash generated by operating activities | 111,482`
+line at 0.50. **No chunk boundary can fix this** — the table is well-formed, correctly headed,
+and still loses to boilerplate by 0.26 cosine.
 
-1. **Embedding truncation.** The unsplit chunk is 765 tokens; `all-MiniLM-L6-v2` caps at 256.
-   Cosine similarity of the query to the full chunk and to its truncated prefix are *identical*
-   (0.3114) — two-thirds of the table, including the answer row, does not influence the vector.
-   The same query against a clean `Cash generated by operating activities | 111,482 | 118,254`
-   line scores 0.5075.
-2. **Garbled semantic anchor.** The 60pt header band above the table interleaves two overlapping
-   text lines, producing `CONSOLIDATED ST(AInT mEMilliEoNnsT)S OF CASH FLOWS` (i.e.
-   "CONSOLIDATED STATEMENTS OF CASH FLOWS" merged with "(In millions)"). The anchor alone scores
-   0.3106 against the query — essentially the whole chunk's score. **The table's vector is its
-   corrupted title.** Same defect class as issue #6, but systematic across tables.
+This is Known Issues #3 and #4 (prose/keyword mismatch, "net sales" vs "revenue") biting the
+whole pipeline rather than just the retrieval step. The fix is **hybrid retrieval** (build step
+6): BM25 matches `operating activities` lexically — a rare exact term present verbatim in the
+target row — and surfaces what the dense vector cannot. The chunking fix is its prerequisite:
+BM25 gets the row into the context window, and the repeated year header is what makes it
+*readable* once there.
 
-Additionally, `_split_table_doc` repeats `lines[:2]` as the per-fragment header, but the real
-column header (`September 27, ... | 2025 2024 2023`) is line 3. Every fragment after the first
-has unlabelled columns, so the LLM cannot tell 2025 from 2024.
+What the chunking fix did buy, for the record: the answer fragment went from cosine 0.3114 and
+**not in the top 50** (unsplit) to 0.4311 at rank 80/652 — plus correct year headers on every
+fragment, a de-garbled title, and the removal of the decoy chunks described above.
 
-Fix direction (not yet implemented): keep splitting (765 tokens will never fit in 256), but
-detect and repeat the *real* header row, overlap one row between fragments, and normalize or
-drop the garbled anchor. Verify cheaply before any eval run: the fragment holding the answer row
-should score ~0.50 against the query and enter the top-8.
+Verify cheaply before any eval run: the fragment holding the answer row should enter the top-8.
 
 **1. Do not revert to `page.extract_text()` for the full page**
 `page.extract_text()` flattens income statement / balance sheet tables into a stream of
@@ -276,10 +305,13 @@ and falls back to other chunks. Track for future EDGAR HTML ingestion path.
 2. ✅ **Table-aware ingestion** — `find_tables()` + pipe-delimited serialization + semantic header anchor
 3. ✅ **Retrieval depth** — k=5 → k=8; fixes balance-sheet two-section misses
 4. ✅ **Dual LLM backend** — `CLAUDE_BACKEND=api|cli`; `--backend` flag on eval runner
-5. **Fix table chunking** — real header row per fragment, row overlap, clean semantic anchor.
-   Blocks everything downstream: hybrid retrieval and fine-tuning both inherit a corpus whose
-   statement tables are unretrievable. See Known Issue #0. ← NEXT
-6. **Hybrid retrieval** — BM25 + FAISS EnsembleRetriever, re-run eval
+5. ✅ **Fix table chunking** — detected header block repeated per fragment, one-row overlap,
+   de-garbled anchor, anchor band moved out of prose (killed the decoy chunks).
+   Necessary but **not sufficient**: it did not restore recall on its own. See Known Issue #0.
+6. **Hybrid retrieval** — BM25 + FAISS EnsembleRetriever, re-run eval. Promoted from
+   "next improvement" to **the fix for Known Issue #0**: dense retrieval alone cannot surface
+   a numeric table against a natural-language question, no matter how well the table is chunked.
+   ← NEXT
 7. **Fine-tune embeddings** — PyTorch contrastive loss on financial QA pairs,
    compare against all-MiniLM-L6-v2 baseline on eval harness
 8. **AWS deployment** — S3 for PDFs/indexes, SageMaker Training Job for fine-tuning,
@@ -295,6 +327,12 @@ and falls back to other chunks. Track for future EDGAR HTML ingestion path.
 - Do not add LLM-based query rewriting to the retrieval pipeline (see Known Issue #2)
 - Do not "fix" table retrieval by raising `_TABLE_EMBED_LIMIT` to disable splitting. Tested at
   2500: the unsplit 765-token table drops out of the top-50 entirely because the embedder
-  truncates at 256 tokens. Splitting is mandatory; the header/anchor handling is what's wrong.
+  truncates at 256 tokens. Splitting is mandatory.
+- Do not expect better chunking to fix table retrieval. It was tried (build step 5) and it is
+  not enough — a well-formed, correctly-headed cash flow table still ranks 80th behind prose
+  boilerplate. The bottleneck is the embedding model, not the chunk boundaries. See Issue #0.
+- Do not let the anchor band survive into the prose text. It must be excluded from prose
+  extraction, not merely copied onto the table chunk — otherwise each statement yields a decoy
+  chunk of pure headings that outranks the table it names. See "The anchor band" above.
 - Do not compare any eval run against `v2_tables_v3` across a backend change without checking
   which metrics the backend can actually affect (`context_precision`/`context_recall` cannot)
