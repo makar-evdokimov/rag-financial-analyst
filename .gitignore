@@ -23,6 +23,10 @@ env/
 eval/results/*.json
 eval/ground_truth_prompts.txt
 
+# Fine-tuning artifacts (generated, not source)
+finetuning/training_pairs.json
+finetuning/models/
+
 # OS files
 .DS_Store
 Thumbs.db

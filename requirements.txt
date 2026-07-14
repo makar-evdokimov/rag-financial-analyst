@@ -17,3 +17,6 @@ python-dotenv>=1.0
 # Eval harness (v2)
 ragas>=0.1,<0.2
 datasets>=2.14
+
+# Embedding fine-tuning (v2 step 8)
+accelerate>=0.27       # required by SentenceTransformerTrainer

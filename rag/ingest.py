@@ -16,15 +16,16 @@ Output files (saved to data/indexes/):
                        (chunk text + metadata: company, page, source)
 """
 
-import pdfplumber
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_core.documents import Document
-from sentence_transformers import SentenceTransformer
+import os
+import pickle
+import re
+
 import faiss
 import numpy as np
-import pickle
-import os
-import re
+import pdfplumber
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from sentence_transformers import SentenceTransformer
 
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 """Sentence-transformer model used for embedding chunks.
@@ -33,13 +34,20 @@ Must match the model used at query time in retriever.py."""
 def load_embedding_model() -> SentenceTransformer:
     """Load the sentence-transformer embedding model.
 
+    Checks FINETUNED_MODEL_PATH first; falls back to EMBEDDING_MODEL_NAME. Set the env var
+    to swap in the fine-tuned model for both ingestion and retrieval without code changes:
+        FINETUNED_MODEL_PATH=finetuning/models/financial-minilm python eval/ingest_all.py
+
     Returns:
         SentenceTransformer: Model instance producing 384-dimensional vectors.
 
     Note:
-        The same model instance should be reused across ingest and retrieval
-        to ensure vectors live in the same geometric space.
+        The same model instance must be used for ingestion and retrieval — vectors produced
+        by different models are not comparable.
     """
+    path = os.environ.get("FINETUNED_MODEL_PATH")
+    if path:
+        return SentenceTransformer(path)
     return SentenceTransformer(EMBEDDING_MODEL_NAME)
 
 def _serialize_table(table: list[list]) -> str:

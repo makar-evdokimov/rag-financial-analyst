@@ -11,7 +11,7 @@ Currently upgrading from **v1** (basic RAG, Streamlit demo) to **v2**:
 - ✅ Dual LLM backend (Anthropic SDK `api` or `claude -p` subprocess `cli`)
 - ✅ Hybrid retrieval (BM25 + FAISS, weighted RRF)
 - ✅ Small-to-big retrieval (rank fragments, return full parent table)
-- Fine-tuned financial embeddings (PyTorch, contrastive loss) ← NEXT
+- 🔄 Fine-tuned financial embeddings (GPL-style, MNR loss, separate training companies) ← IN PROGRESS
 - AWS deployment (S3 for storage, SageMaker for fine-tuning)
 
 ## Run commands
@@ -22,8 +22,16 @@ pip install -r requirements.txt
 # Run the app
 streamlit run app.py
 
-# Re-ingest all 6 companies (run after changing ingest.py)
+# Re-ingest all 6 eval companies (run after changing ingest.py)
 python eval/ingest_all.py
+
+# Fine-tuning pipeline (step 8)
+python finetuning/ingest_training_companies.py        # ingest 6 training companies
+python finetuning/generate_training_pairs.py          # GPL-style pair generation + cross-encoder filter
+python finetuning/train_embeddings.py                 # MNR fine-tuning → finetuning/models/financial-minilm/
+FINETUNED_MODEL_PATH=finetuning/models/financial-minilm python eval/ingest_all.py   # re-ingest eval companies
+FINETUNED_MODEL_PATH=finetuning/models/financial-minilm python eval/run_eval.py --output v6_finetuned_hybrid --backend api --mode hybrid
+FINETUNED_MODEL_PATH=finetuning/models/financial-minilm python eval/run_eval.py --output v6_finetuned_dense  --backend api --mode dense
 
 # Generate QA pairs (skips companies already in qa_pairs.json)
 python eval/generate_qa_pairs.py
@@ -63,7 +71,12 @@ rag-financial-analyst/
 │   ├── run_eval.py             ← RAGAS metrics runner (--backend api|cli)
 │   ├── qa_pairs.json           ← 48 QA pairs, 8 per company × 6 companies
 │   └── results/                ← Eval run outputs (gitignored)
-├── finetuning/                 ← (v2) PyTorch embedding fine-tuning scripts
+├── finetuning/
+│   ├── ingest_training_companies.py ← Ingest 6 training-only companies (separate from eval)
+│   ├── generate_training_pairs.py   ← GPL: Claude generates questions → cross-encoder filters
+│   ├── train_embeddings.py          ← MNR fine-tuning → finetuning/models/financial-minilm/
+│   ├── training_pairs.json          ← Generated (question, passage) pairs (gitignored)
+│   └── models/                      ← Fine-tuned model checkpoint (gitignored)
 ├── requirements.txt
 └── README.md
 ```
@@ -526,12 +539,86 @@ and falls back to other chunks. Track for future EDGAR HTML ingestion path.
    256-token limit), but return the **full parent table** to the LLM. Fragment metadata carries
    `parent_content`; `retrieve()` expands and deduplicates by parent identity. All four metrics
    improved: answer_relevancy +0.0785, context_precision +0.0298, context_recall +0.0094.
-8. **Fine-tune embeddings** — PyTorch contrastive loss on financial QA pairs, compare against
-   all-MiniLM-L6-v2 on the eval harness. Attacks the other half: the *dense leg* is now the weak
-   one (JPMorgan 0.0%, ExxonMobil 11.4% figure coverage), and it is the leg that must cover the
-   synonym gap BM25 structurally cannot. ← NEXT
+8. 🔄 **Fine-tune embeddings** — GPL-style training data generation + MNR fine-tuning of
+   `all-MiniLM-L6-v2`. Scripts written; ingestion + training not yet run. Attacks the dense
+   leg's vocabulary gap: JPMorgan 0.0% and ExxonMobil 11.4% figure coverage under dense.
+   See "Fine-tuning pipeline" section below for the full methodology. ← IN PROGRESS
 9. **AWS deployment** — S3 for PDFs/indexes, SageMaker Training Job for fine-tuning,
    FastAPI serving layer
+
+## Fine-tuning pipeline (v2 step 8)
+
+### Goal
+Close the dense leg's vocabulary gap: `all-MiniLM-L6-v2` scores generic document topicality,
+not answer-bearing content. JPMorgan (0.0%) and ExxonMobil (11.4%) are nearly invisible to
+dense retrieval. BM25 compensates but cannot match synonyms ("net sales" vs "revenue") or
+cover domain-specific terminology ("net interest income", "upstream operations").
+
+### Training vs eval corpus — why they must be separate
+
+Training on the same 6 companies that appear in the eval set creates **passage-level leakage**:
+even phrasing training questions differently from eval questions, if the training positive is
+the same passage the eval question requires, MNR teaches "this query type → this passage" for
+exactly what the eval tests. The improvement is real but not evidence of generalization.
+
+Training and eval use completely different companies. This gives a clean generalization claim:
+the model improves on companies it never saw during training.
+
+**Eval companies:** Apple, Amazon, Meta, ExxonMobil, Walmart, JPMorgan Chase
+
+**Training companies** (selected for sector diversity to cover the eval's vocabulary gaps):
+
+| Company | Sector | Target eval gap |
+|---|---|---|
+| Microsoft | Enterprise tech / cloud | Apple, Amazon, Meta (tech vocab) |
+| Netflix | Entertainment / streaming | Breadth — sector absent from eval |
+| Goldman Sachs | Investment banking | JPMorgan Chase (financial sector vocab) |
+| Chevron | Oil & gas | ExxonMobil (energy sector vocab) |
+| Johnson & Johnson | Healthcare / pharma | Breadth — major SEC sector not in eval |
+| NVIDIA | Semiconductors | Breadth — distinct capital structure |
+
+### GPL approach (Generative Pseudo Labeling)
+
+Three-step pipeline following Wang et al. 2022:
+
+1. **Generate** — For each table chunk in the training company indexes, call Claude Haiku
+   (`claude -p`, `cwd=_CLI_CWD`) to generate 4 specific, figure-targeting questions the
+   passage answers. Questions target named line items and fiscal-year figures, not general topics.
+   CLI runs from a neutral temp dir — same contamination guard as the eval runner.
+
+2. **Score** — Run every (question, passage) pair through
+   `cross-encoder/ms-marco-MiniLM-L-6-v2`. The cross-encoder filters out vague or
+   poorly-anchored questions before they corrupt the training signal. Default threshold: 0.3.
+
+3. **Train** — Fine-tune `all-MiniLM-L6-v2` with `MultipleNegativesRankingLoss` (MNR):
+   for each (query, positive) pair in a batch, all other positives are in-batch negatives.
+   80/20 stratified train/val split by company. 5 epochs, batch size 32, 10% warmup steps.
+   Trained with `SentenceTransformerTrainer` (sentence-transformers 3.x API).
+
+### Model selection at runtime
+
+`load_embedding_model()` in `rag/ingest.py` checks `FINETUNED_MODEL_PATH` first:
+```bash
+# Use fine-tuned model for ingestion and retrieval
+FINETUNED_MODEL_PATH=finetuning/models/financial-minilm python eval/ingest_all.py
+
+# Without the env var → falls back to all-MiniLM-L6-v2 (base model, unchanged)
+python eval/ingest_all.py
+```
+Both `ingest.py` and `retriever.py` call `load_embedding_model()`, so one env var swaps both.
+
+**Re-ingestion is mandatory after swapping models.** Vectors produced by the base model and
+the fine-tuned model are not comparable — they live in different geometric spaces.
+
+### Eval plan
+
+| Run | Purpose | Compare to |
+|---|---|---|
+| `v6_finetuned_dense` | Does fine-tuning improve the dense leg alone? | v4_dense (recall 0.3069) |
+| `v6_finetuned_hybrid` | Does fine-tuning improve the full pipeline? | v5_hybrid_s2b (recall 0.5201) |
+
+The dense-only run is the more diagnostic signal: if `v6_finetuned_dense` recall approaches
+`v4_hybrid`'s 0.3991, the fine-tuned dense leg can replace much of what BM25 was carrying.
 
 ## What NOT to do
 - Do not revert LLM calls to raw subprocess without going through `chain._call_claude()` or
