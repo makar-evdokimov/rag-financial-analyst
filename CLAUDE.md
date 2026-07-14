@@ -9,8 +9,9 @@ Currently upgrading from **v1** (basic RAG, Streamlit demo) to **v2**:
 - ✅ Table-aware ingestion (pdfplumber `find_tables()` + pipe-delimited serialization)
 - ✅ Retrieval depth increase (k=5 → k=8; fixes balance-sheet two-section misses)
 - ✅ Dual LLM backend (Anthropic SDK `api` or `claude -p` subprocess `cli`)
-- Hybrid retrieval (BM25 + FAISS via EnsembleRetriever) ← NEXT
-- Fine-tuned financial embeddings (PyTorch, contrastive loss)
+- ✅ Hybrid retrieval (BM25 + FAISS, weighted RRF)
+- ✅ Small-to-big retrieval (rank fragments, return full parent table)
+- Fine-tuned financial embeddings (PyTorch, contrastive loss) ← NEXT
 - AWS deployment (S3 for storage, SageMaker for fine-tuning)
 
 ## Run commands
@@ -279,6 +280,7 @@ and chunks contain 2 of them, recall = 0.67.
 | v4_dense | 🚨 0.8021 | 🚨 0.4575 | ✅ 0.3572 | ✅ 0.3069 | cli judge (clean), **cli answerer (contaminated)**, dense |
 | v4_hybrid | 🚨 0.8429 | 🚨 0.6129 | ✅ **0.4367** | ✅ **0.3991** | cli judge (clean), **cli answerer (contaminated)**, hybrid |
 | **v4_hybrid_api** | ✅ **0.8648** | ✅ **0.6237** | ✅ 0.3882 | ✅ **0.5107** | ✅✅ api judge **and** api answerer — the only fully clean run |
+| **v5_hybrid_s2b** | ✅ **0.8694** | ✅ **0.7022** | ✅ **0.4180** | ✅ **0.5201** | ✅✅ api, k=8, hybrid, **small-to-big retrieval** |
 
 **`v4_dense` → `v4_hybrid` is the trustworthy experiment — for the context metrics only.**
 Same ingestion, same isolated judge, same k=8; only `--mode` differs.
@@ -340,6 +342,31 @@ metrics cannot see it):
 ```bash
 python eval/run_eval.py --output v4_dense_api --backend api --mode dense
 ```
+
+#### Small-to-big retrieval — `v4_hybrid_api` → `v5_hybrid_s2b`
+
+Same ingestion, same k=8, same hybrid mode, same api backend; only retrieval expansion added.
+Fragment metadata now carries `parent_content`; `retrieve()` expands split table fragments to
+their full parent table and deduplicates by parent identity.
+
+| | faithfulness | answer_relevancy | context_precision | context_recall |
+|---|---|---|---|---|
+| v4_hybrid_api | 0.8648 | 0.6237 | 0.3882 | 0.5107 |
+| **v5_hybrid_s2b** | **0.8694** | **0.7022** | **0.4180** | **0.5201** |
+| s2b gain | +0.0046 | **+0.0785** | **+0.0298** | +0.0094 |
+
+All four metrics improve. The largest gain is `answer_relevancy` (+0.0785) — the LLM now
+receives the full financial statement rather than a slice, producing more complete answers.
+`context_precision` improves (+0.0298) despite the k-collapse concern: deduplication removes
+near-identical same-table fragments from the top-k and frees those slots for diverse content,
+which lands relevant material higher in the ranking.
+
+`context_recall` improves only modestly (+0.0094). This is smaller than expected given H2 — the
+content-per-chunk hypothesis predicted recall would be the primary beneficiary. Two possible
+explanations: (a) the api judge was already more lenient on recall (0.5107 vs cli's 0.3991), so
+the ceiling is closer; (b) the weak companies (ExxonMobil, JPMorgan) have a retrieval problem
+that small-to-big cannot fix — their answer rows never rank in the top-k at all, so expanding
+whatever fragment does appear doesn't help.
 
 #### The contaminated runs, and what they did and did not distort
 
@@ -495,15 +522,14 @@ and falls back to other chunks. Track for future EDGAR HTML ingestion path.
 6. ✅ **Hybrid retrieval** — BM25 + FAISS fused by weighted RRF. This was **the fix for Known
    Issue #0**: dense retrieval alone cannot surface a numeric table against a natural-language
    question, no matter how well the table is chunked. Top-8 figure coverage 34.7% → 46.2%.
-7. **Small-to-big retrieval** — match and rank on the 800-char fragments (they embed within the
-   256-token limit), but return the **full parent table** to the LLM. Splitting costs recall
-   because a retrieved fragment carries a slice of the statement where the old unsplit chunk
-   carried all of it; this decouples what is matched on from what is returned and recovers that
-   loss without reverting the split. Targets `context_recall`, currently 0.3991. ← NEXT
+7. ✅ **Small-to-big retrieval** — match and rank on the 800-char fragments (they embed within the
+   256-token limit), but return the **full parent table** to the LLM. Fragment metadata carries
+   `parent_content`; `retrieve()` expands and deduplicates by parent identity. All four metrics
+   improved: answer_relevancy +0.0785, context_precision +0.0298, context_recall +0.0094.
 8. **Fine-tune embeddings** — PyTorch contrastive loss on financial QA pairs, compare against
    all-MiniLM-L6-v2 on the eval harness. Attacks the other half: the *dense leg* is now the weak
    one (JPMorgan 0.0%, ExxonMobil 11.4% figure coverage), and it is the leg that must cover the
-   synonym gap BM25 structurally cannot.
+   synonym gap BM25 structurally cannot. ← NEXT
 9. **AWS deployment** — S3 for PDFs/indexes, SageMaker Training Job for fine-tuning,
    FastAPI serving layer
 

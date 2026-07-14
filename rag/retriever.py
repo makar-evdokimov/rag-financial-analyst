@@ -148,15 +148,35 @@ def retrieve(
             for rank, idx in enumerate(order, start=1):
                 scores[idx] += weight / (_RRF_K + rank)
 
-    results = []
-    for idx in _rank_order(scores)[:k]:
+    seen_parents: set[int] = set()
+    results: list[Document] = []
+
+    for idx in _rank_order(scores):
+        if len(results) == k:
+            break
         doc = chunks[int(idx)]
-        # Copy rather than annotate in place: chunks are cached and shared across
-        # queries, so writing the score onto them leaks one query's ranking into the next.
-        results.append(Document(
-            page_content=doc.page_content,
-            metadata={**doc.metadata, "score": float(scores[idx])},
-        ))
+        parent_content: str | None = doc.metadata.get("parent_content")
+
+        if parent_content:
+            parent_id = hash(parent_content)
+            if parent_id in seen_parents:
+                continue
+            seen_parents.add(parent_id)
+            # Return the full parent table; strip parent_content from metadata so
+            # it isn't sent twice (it's already in page_content after expansion).
+            meta = {key: v for key, v in doc.metadata.items() if key != "parent_content"}
+            results.append(Document(
+                page_content=parent_content,
+                metadata={**meta, "score": float(scores[idx])},
+            ))
+        else:
+            # Prose chunks and unsplit tables pass through unchanged.
+            # Copy rather than annotate in place — chunks are cached and shared
+            # across queries, so mutating them leaks one query's score into the next.
+            results.append(Document(
+                page_content=doc.page_content,
+                metadata={**doc.metadata, "score": float(scores[idx])},
+            ))
 
     return results
 

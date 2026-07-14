@@ -278,7 +278,10 @@ def _split_table_doc(doc: Document) -> list[Document]:
     def emit(rows: list[str]) -> Document:
         body = "\n".join(rows)
         content = f"{header_prefix}\n{body}" if header_prefix else body
-        return Document(page_content=content, metadata=doc.metadata)
+        return Document(
+            page_content=content,
+            metadata={**doc.metadata, "parent_content": doc.page_content},
+        )
 
     splits: list[Document] = []
     current: list[str] = []
