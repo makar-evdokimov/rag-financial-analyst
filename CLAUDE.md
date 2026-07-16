@@ -550,49 +550,56 @@ band (date/units line, no figures) becomes the header naturally — `_header_bou
 `_split_table_doc()` need no changes, since they already operate on newline-separated lines
 regardless of how those lines were produced.
 
-⚠️ **Revised after independent code review found a real gap.** The first version of this fix
-clustered x-matched horizontal lines with no limit on how far apart they could be — so two
-distinct statements stacked on the page (not side by side) with the same margins would be read as
-one region, with the gap between them treated as a spurious row and the second statement's rows
-mislabeled under the first statement's header. A subagent code review caught this; a first
-attempted fix (a flat `_RULED_MAX_Y_GAP` distance cutoff) was itself flagged by a second review
-pass as trading one failure mode for another — a distance threshold can't distinguish "wide
-internal spacing within one statement" from "the next statement starts here," and worse, blindly
-splitting on distance produces a second region with **no header at all** (nothing recovers a
-title for it), which is the same "wrong header on the wrong rows" bug class in a new trigger.
+⚠️ **A known limitation was investigated across three review rounds and deliberately left
+unfixed — do not re-attempt without new evidence.** X-clustering alone can't separate two
+statements *stacked* on a page (not side by side) that happen to share the same margins; in
+principle they'd be read as one region, with the gap between them treated as a spurious row and
+the second statement's rows mislabeled under the first one's header. An independent code review
+caught this as a real gap. Two fix attempts followed, each independently reviewed, each found to
+introduce a *worse, confirmed* bug than the one being fixed:
 
-**Current design:** a cluster only splits where the gap between two rules actually contains
-title-like text (checked via `page.crop(...).extract_text()` on the gap itself, requiring the
-text not be `_is_data_line()`), not merely because the gap is large. `_RULED_GAP_CHECK_FLOOR=25`
-is just a cheap pre-filter (skip gaps too small to fit a title line at all) — the real decision is
-the content check. When a split does happen, the gap's own text becomes the new region's leading
-"row," which `_extract_ruled_table` naturally treats as its header — the same mechanism that
-already makes the first region's title become its header. This closes both directions at once: no
-title in the gap means no split (so JPMorgan's legitimate 117pt Assets/Liabilities section-break
-gap is untouched), and any split that does happen comes with a real header, never a blind one.
+- **Attempt 1 — flat distance cutoff** (split a cluster wherever the gap between rules exceeded
+  200pt): rejected on review because distance alone can't distinguish "wide internal spacing
+  within one statement" (JPMorgan's own Assets/Liabilities section break is a legitimate 117pt
+  gap) from "the next statement starts here," and a wrong split produces a second region with
+  **no header recovery at all** — the same "wrong header on wrong rows" bug in a new trigger.
+- **Attempt 2 — gap must contain title-like text** (only split where the gap's own extracted text
+  is non-empty and doesn't match `_is_data_line()`, reusing that text as the new region's header):
+  passed its own validation (a corpus-wide scan found zero cross-statement merges, and it
+  correctly separated a real previously-unnoticed case — JPMorgan page 169, used throughout this
+  fix's development as "known good," turned out to already contain two statements silently
+  merged: the Consolidated Balance Sheet and a VIE supplementary schedule introduced by `"(a) The
+  following table presents information on assets and liabilities related to VIEs..."`). A third
+  review round then found it broke on real content anyway: `_is_data_line()` only recognizes
+  comma-grouped thousands and parenthesized negatives as data, not percentages or small ratios —
+  so JPMorgan page 71's "Financial ratios" subsection (`Return on equity 18 % 18 % 14 %`) reads as
+  non-data, triggers a false split, and repurposes three of JPMorgan's actual reported figures as
+  a fake header. The same review also found splits silently dropping content when either side
+  fell under `_RULED_MIN_LINES` (no fallback, no logging — a regression against *both* prior
+  versions, which each kept every line somewhere even if mislabeled), and found the gap-check
+  firing on non-statement pages (exhibit indices, legal citations) it was never scoped for,
+  producing more numerous, more finely mislabeled bogus table chunks than before the change.
 
-Concretely validated, not just reasoned about: this design found a **real, previously-unnoticed
-instance** of exactly the failure mode described. JPMorgan page 169 — the page used throughout
-this fix's development and manually "verified correct" earlier in the process — actually contains
-two statements: the Consolidated Balance Sheet, and a VIE (variable interest entity) supplementary
-schedule directly beneath it, introduced by `"(a) The following table presents information on
-assets and liabilities related to VIEs..."`. The original fix silently merged both into one
-document; it was accepted as correct only because the merged result still looked coherent (same
-column structure, no obviously wrong figures). The current design correctly splits them into two
-properly-headed documents. This means the very case that had been used to validate the fix as
-"known good" was, until this point, itself a live example of the bug.
+**Reverted.** Given a full corpus scan for cross-statement-merge corruption found **zero
+instances** under the original (no-gap-awareness) version, and every attempt at closing the gap
+introduced a confirmed correctness bug of comparable or greater severity than the theoretical risk
+it targeted, the pragmatic call is to accept the residual risk as documented rather than keep
+iterating: "two related statements sharing one slightly-imprecise chunk" is a minor precision
+cost; mislabeling real figures as a header or silently dropping data are correctness bugs. If this
+resurfaces with a *confirmed* real example (not just a plausible one), revisit — but the fix needs
+a design that survives independent review without reproducing the same trade, not another point
+threshold.
 
-**Measured impact (re-ingested 2026-07-16):** table chunks JPMorgan 524 → 629 (+105), Goldman
-Sachs 117 → 298 (+181) — all newly-recovered real data (balance sheet, income statement, segment
-revenue, capital ratios, credit quality stats). Headerless-chunk rate: JPMorgan 89% → 76%, Goldman
-79% → 68% — measured with the first version of this fix, before Issues #8/#9 below and the design
-revision above were applied. **Zero regression** on the other 10 filings, re-verified after the
-design revision: a full page-by-page diff against the pre-fix baseline across all 12 companies
-found no unexplained differences — every changed page matches one of the three fixes' expected
-behavior. Corpus-wide scan for cross-statement merging (does any ruled-region document contain 2+
-statement-title markers): 0 of 169 documents, both before and after the design revision. Known
-minor imperfection: a few Goldman rows show a duplicated leading fragment (figures correct, just
-redundant) — not investigated further.
+**Measured impact (re-ingested 2026-07-16, final version after the revert):** table chunks
+JPMorgan 524 → 629 (+105), Goldman Sachs 117 → 298 (+181) — all newly-recovered real data (balance
+sheet, income statement, segment revenue, capital ratios, credit quality stats). Headerless-chunk
+rate: JPMorgan 89% → 76%, Goldman 79% → 68% (measured before Issues #8/#9 below were also applied
+the same session). **Zero regression** on the other 10 filings: a full page-by-page diff against
+the pre-fix baseline across all 12 companies found no unexplained differences — every changed page
+matches one of the three Known-Issue-#7/#8/#9 fixes' expected behavior, gated on `find_tables()`
+returning empty and verified to trigger 0 times on Apple, Amazon, Meta, ExxonMobil, Walmart,
+Netflix, Microsoft, Chevron, J&J, NVIDIA. Known minor imperfection: a few Goldman rows show a
+duplicated leading fragment (figures correct, just redundant) — not investigated further.
 
 🚨 **JPMorgan is an eval company.** `data/indexes/JPMorgan Chase.pkl` was regenerated with this
 fix; every eval run from now on reflects the new corpus. **v1-v5 in the table below do not** — do
@@ -600,10 +607,10 @@ not compare a fresh run against that history without re-running the full 6-compa
 expect JPMorgan's numbers specifically (context_recall was 0.146, the corpus's weakest) to move.
 Goldman Sachs is training-only, so its re-ingestion doesn't touch the eval harness.
 
-Do not remove the ruled-region fallback, do not assume `find_tables()` returning `[]` means a page
-has no tabular content, and do not replace the title-content check in the gap-splitting logic with
-a bare distance threshold — see the independent-review history above for why that's a regression,
-not a simplification.
+Do not remove the ruled-region fallback, and do not assume `find_tables()` returning `[]` means a
+page has no tabular content — see the evidence above. Do not reintroduce gap-based splitting to
+recover the stacked-statement precision this revert gave up without re-reading the review history
+above first.
 
 **8. `find_tables()` false-positive: narrative/legal prose misclassified as a table — ✅ FIXED**
 `find_tables()` sometimes detects paragraph text as a table: Apple page 71 (debt-indenture

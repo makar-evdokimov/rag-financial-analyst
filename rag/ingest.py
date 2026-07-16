@@ -122,17 +122,6 @@ _RULED_MIN_WIDTH_FRAC = 0.25
 # Lines are grouped into the same region when their x0/x1 agree within this
 # many points, so repeated rules at the same margins are treated as one table.
 _RULED_X_CLUSTER_TOL = 5
-# Two statements stacked on the same page often share the same left/right
-# margins, so x-matching alone isn't enough to keep them apart. Below this gap,
-# a rule always extends the current run without a title check — too little
-# room for a real section title to fit, and JPMorgan's Consolidated Balance
-# Sheet has legitimate internal gaps (its Assets/Liabilities section break) up
-# to 117pt that must not be split. At or above it, split only if the gap
-# itself contains title-like text (see the loop below) — a distance threshold
-# alone can't tell "wide internal spacing" from "next statement starts here,"
-# but the presence of a real title in the gap can, and it also gives the new
-# region something to use as its own header, instead of starting headerless.
-_RULED_GAP_CHECK_FLOOR = 25
 # find_tables() already handles genuinely gridded tables; more than this many
 # vertical rules means the page isn't the horizontal-only-rule case this targets.
 _RULED_MAX_VERTICAL = 1
@@ -152,20 +141,20 @@ def _detect_ruled_regions(
     extraction instead. Horizontal rules are clustered by x-span so side-by-side
     statements are kept as separate regions rather than merged into one.
 
-    Statements stacked one after another on the page (not side by side) share
-    the same margins, so x-clustering alone can't separate them — without
-    something more, two distinct statements would be read as one, with the
-    gap between them treated as a spurious data row and the second statement's
-    rows mislabeled under the first one's header. A rule this far into a gap
-    only starts a new region when the gap itself contains title-like text
-    (see the loop below) — that title becomes the new region's own leading
-    "row," which _extract_ruled_table naturally treats as its header, the same
-    way the first region's title does. A distance threshold alone can't tell
-    "wide internal spacing" (JPMorgan's Assets/Liabilities section break is a
-    legitimate 117pt gap with nothing in it) from "the next statement starts
-    here" — checking for an actual title in the gap can, and unlike a bare
-    distance cutoff it can't produce a headerless second region: if there's no
-    title to recover, there's nothing to split on either.
+    Known limitation, deliberately not fixed — see Known Issue #7 in
+    CLAUDE.md: statements stacked one after another (not side by side) share
+    the same margins, so x-clustering alone can't separate them; two distinct
+    statements sharing a page could in principle be read as one region, with
+    the gap between them treated as a spurious row. Two attempts at closing
+    this (a distance-based gap split, then a title-content-based one) were
+    each independently reviewed and found to introduce worse, confirmed bugs
+    — mislabeling real reported figures as headers, silently dropping split
+    regions that fell under the line-count minimum, and false-triggering on
+    non-statement pages — while the cross-statement-merge risk they were
+    meant to fix was never observed in this corpus in the first place (a
+    full corpus scan for merged-statement documents found zero). Reverted;
+    do not reintroduce gap-based splitting without new evidence the risk is
+    real and a design that survives review without the same trade.
 
     Args:
         page: A pdfplumber Page.
@@ -204,31 +193,9 @@ def _detect_ruled_regions(
         else:
             clusters.append({"x0": x0, "x1": x1, "ys": {y}})
 
-    regions = []
-    for c in clusters:
-        ys = sorted(c["ys"])
-        run = [ys[0]]
-        for prev_y, y in zip(ys, ys[1:]):
-            gap = y - prev_y
-            title_here = None
-            if gap >= _RULED_GAP_CHECK_FLOOR:
-                gap_text = page.crop((c["x0"], prev_y, c["x1"], y)).extract_text(
-                    y_tolerance=_ANCHOR_Y_TOLERANCE
-                )
-                if gap_text and gap_text.strip() and not _is_data_line(gap_text):
-                    title_here = gap_text
-            if title_here:
-                if len(run) >= _RULED_MIN_LINES:
-                    regions.append((c["x0"], c["x1"], run))
-                # Re-use prev_y as the start of the new run: the band between
-                # prev_y and y is exactly the title text just confirmed, so it
-                # becomes this region's own first "row" — the same mechanism
-                # that makes the first region's own title its header.
-                run = [prev_y, y]
-            else:
-                run.append(y)
-        if len(run) >= _RULED_MIN_LINES:
-            regions.append((c["x0"], c["x1"], run))
+    regions = [
+        (c["x0"], c["x1"], sorted(c["ys"])) for c in clusters if len(c["ys"]) >= _RULED_MIN_LINES
+    ]
     return regions or None
 
 
