@@ -122,6 +122,17 @@ _RULED_MIN_WIDTH_FRAC = 0.25
 # Lines are grouped into the same region when their x0/x1 agree within this
 # many points, so repeated rules at the same margins are treated as one table.
 _RULED_X_CLUSTER_TOL = 5
+# Two statements stacked on the same page often share the same left/right
+# margins, so x-matching alone isn't enough to keep them apart. Below this gap,
+# a rule always extends the current run without a title check — too little
+# room for a real section title to fit, and JPMorgan's Consolidated Balance
+# Sheet has legitimate internal gaps (its Assets/Liabilities section break) up
+# to 117pt that must not be split. At or above it, split only if the gap
+# itself contains title-like text (see the loop below) — a distance threshold
+# alone can't tell "wide internal spacing" from "next statement starts here,"
+# but the presence of a real title in the gap can, and it also gives the new
+# region something to use as its own header, instead of starting headerless.
+_RULED_GAP_CHECK_FLOOR = 25
 # find_tables() already handles genuinely gridded tables; more than this many
 # vertical rules means the page isn't the horizontal-only-rule case this targets.
 _RULED_MAX_VERTICAL = 1
@@ -140,6 +151,21 @@ def _detect_ruled_regions(
     so find_tables() returns nothing and the statement falls through to prose
     extraction instead. Horizontal rules are clustered by x-span so side-by-side
     statements are kept as separate regions rather than merged into one.
+
+    Statements stacked one after another on the page (not side by side) share
+    the same margins, so x-clustering alone can't separate them — without
+    something more, two distinct statements would be read as one, with the
+    gap between them treated as a spurious data row and the second statement's
+    rows mislabeled under the first one's header. A rule this far into a gap
+    only starts a new region when the gap itself contains title-like text
+    (see the loop below) — that title becomes the new region's own leading
+    "row," which _extract_ruled_table naturally treats as its header, the same
+    way the first region's title does. A distance threshold alone can't tell
+    "wide internal spacing" (JPMorgan's Assets/Liabilities section break is a
+    legitimate 117pt gap with nothing in it) from "the next statement starts
+    here" — checking for an actual title in the gap can, and unlike a bare
+    distance cutoff it can't produce a headerless second region: if there's no
+    title to recover, there's nothing to split on either.
 
     Args:
         page: A pdfplumber Page.
@@ -178,9 +204,31 @@ def _detect_ruled_regions(
         else:
             clusters.append({"x0": x0, "x1": x1, "ys": {y}})
 
-    regions = [
-        (c["x0"], c["x1"], sorted(c["ys"])) for c in clusters if len(c["ys"]) >= _RULED_MIN_LINES
-    ]
+    regions = []
+    for c in clusters:
+        ys = sorted(c["ys"])
+        run = [ys[0]]
+        for prev_y, y in zip(ys, ys[1:]):
+            gap = y - prev_y
+            title_here = None
+            if gap >= _RULED_GAP_CHECK_FLOOR:
+                gap_text = page.crop((c["x0"], prev_y, c["x1"], y)).extract_text(
+                    y_tolerance=_ANCHOR_Y_TOLERANCE
+                )
+                if gap_text and gap_text.strip() and not _is_data_line(gap_text):
+                    title_here = gap_text
+            if title_here:
+                if len(run) >= _RULED_MIN_LINES:
+                    regions.append((c["x0"], c["x1"], run))
+                # Re-use prev_y as the start of the new run: the band between
+                # prev_y and y is exactly the title text just confirmed, so it
+                # becomes this region's own first "row" — the same mechanism
+                # that makes the first region's own title its header.
+                run = [prev_y, y]
+            else:
+                run.append(y)
+        if len(run) >= _RULED_MIN_LINES:
+            regions.append((c["x0"], c["x1"], run))
     return regions or None
 
 
@@ -403,18 +451,30 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
                             ))
                             claimed.append(ruled_bbox)
 
-            # Grouping first: find_tables() sometimes detects every data row of an
+            # Drop prose-misclassified objects before merging, not just after: a
+            # narrative fragment sitting next to a real numeric table (e.g. a
+            # footnote directly beneath a statement, same column alignment, small
+            # gap) would otherwise get pulled into the group, and the real table's
+            # numeric cells can dilute the fraction enough for the merged group to
+            # clear _looks_like_prose's numeric-density override — or the reverse,
+            # a small legitimate table dragged down by a neighboring prose block
+            # and rejected as a whole. Checking each object standalone first keeps
+            # both directions from happening.
+            merge_candidates = [t for t in table_objs if not _looks_like_prose(t.extract())]
+
+            # Grouping: find_tables() sometimes detects every data row of an
             # unruled table as its own single-row object, and the 60pt anchor band
             # below is designed for one bbox per table — computed per fragment, it
             # only reaches the true header for the first 2-3 rows before scrolling
             # past it. Single-table pages are unaffected (each group has one member,
             # identical to the unmerged behavior).
-            for group in _merge_fragmented_tables(table_objs):
+            for group in _merge_fragmented_tables(merge_candidates):
                 rows = [row for t in group for row in t.extract()]
-                # find_tables() sometimes misclassifies narrative prose as a table
-                # (debt-covenant language, business-segment definitions). Left
-                # unclaimed, it falls through to the normal prose pass below instead
-                # of being pipe-delimited and tagged content_type="table".
+                # Backstop: several individually-fine objects can still read as
+                # prose once merged (e.g. a run of short captions). Rare, but the
+                # check is cheap and the failure mode (a stray sentence tagged
+                # content_type="table") is exactly what the pre-filter above exists
+                # to avoid.
                 if _looks_like_prose(rows):
                     continue
 

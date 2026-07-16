@@ -550,16 +550,49 @@ band (date/units line, no figures) becomes the header naturally — `_header_bou
 `_split_table_doc()` need no changes, since they already operate on newline-separated lines
 regardless of how those lines were produced.
 
+⚠️ **Revised after independent code review found a real gap.** The first version of this fix
+clustered x-matched horizontal lines with no limit on how far apart they could be — so two
+distinct statements stacked on the page (not side by side) with the same margins would be read as
+one region, with the gap between them treated as a spurious row and the second statement's rows
+mislabeled under the first statement's header. A subagent code review caught this; a first
+attempted fix (a flat `_RULED_MAX_Y_GAP` distance cutoff) was itself flagged by a second review
+pass as trading one failure mode for another — a distance threshold can't distinguish "wide
+internal spacing within one statement" from "the next statement starts here," and worse, blindly
+splitting on distance produces a second region with **no header at all** (nothing recovers a
+title for it), which is the same "wrong header on the wrong rows" bug class in a new trigger.
+
+**Current design:** a cluster only splits where the gap between two rules actually contains
+title-like text (checked via `page.crop(...).extract_text()` on the gap itself, requiring the
+text not be `_is_data_line()`), not merely because the gap is large. `_RULED_GAP_CHECK_FLOOR=25`
+is just a cheap pre-filter (skip gaps too small to fit a title line at all) — the real decision is
+the content check. When a split does happen, the gap's own text becomes the new region's leading
+"row," which `_extract_ruled_table` naturally treats as its header — the same mechanism that
+already makes the first region's title become its header. This closes both directions at once: no
+title in the gap means no split (so JPMorgan's legitimate 117pt Assets/Liabilities section-break
+gap is untouched), and any split that does happen comes with a real header, never a blind one.
+
+Concretely validated, not just reasoned about: this design found a **real, previously-unnoticed
+instance** of exactly the failure mode described. JPMorgan page 169 — the page used throughout
+this fix's development and manually "verified correct" earlier in the process — actually contains
+two statements: the Consolidated Balance Sheet, and a VIE (variable interest entity) supplementary
+schedule directly beneath it, introduced by `"(a) The following table presents information on
+assets and liabilities related to VIEs..."`. The original fix silently merged both into one
+document; it was accepted as correct only because the merged result still looked coherent (same
+column structure, no obviously wrong figures). The current design correctly splits them into two
+properly-headed documents. This means the very case that had been used to validate the fix as
+"known good" was, until this point, itself a live example of the bug.
+
 **Measured impact (re-ingested 2026-07-16):** table chunks JPMorgan 524 → 629 (+105), Goldman
 Sachs 117 → 298 (+181) — all newly-recovered real data (balance sheet, income statement, segment
 revenue, capital ratios, credit quality stats). Headerless-chunk rate: JPMorgan 89% → 76%, Goldman
-79% → 68% — measured with this fix alone, before Issues #8/#9 below (also fixed the same session)
-were applied; the residual at the time was attributable to those two, not to anything this fix
-missed. **Zero regression** on the other 10 filings:
-gated on `find_tables()` returning empty, verified to trigger 0 times on Apple, Amazon, Meta,
-ExxonMobil, Walmart, Netflix, Microsoft, Chevron, J&J, NVIDIA. Known minor imperfection: a few
-Goldman rows show a duplicated leading fragment (figures correct, just redundant) — not
-investigated further.
+79% → 68% — measured with the first version of this fix, before Issues #8/#9 below and the design
+revision above were applied. **Zero regression** on the other 10 filings, re-verified after the
+design revision: a full page-by-page diff against the pre-fix baseline across all 12 companies
+found no unexplained differences — every changed page matches one of the three fixes' expected
+behavior. Corpus-wide scan for cross-statement merging (does any ruled-region document contain 2+
+statement-title markers): 0 of 169 documents, both before and after the design revision. Known
+minor imperfection: a few Goldman rows show a duplicated leading fragment (figures correct, just
+redundant) — not investigated further.
 
 🚨 **JPMorgan is an eval company.** `data/indexes/JPMorgan Chase.pkl` was regenerated with this
 fix; every eval run from now on reflects the new corpus. **v1-v5 in the table below do not** — do
@@ -567,8 +600,10 @@ not compare a fresh run against that history without re-running the full 6-compa
 expect JPMorgan's numbers specifically (context_recall was 0.146, the corpus's weakest) to move.
 Goldman Sachs is training-only, so its re-ingestion doesn't touch the eval harness.
 
-Do not remove the ruled-region fallback, and do not assume `find_tables()` returning `[]` means a
-page has no tabular content — see the evidence above.
+Do not remove the ruled-region fallback, do not assume `find_tables()` returning `[]` means a page
+has no tabular content, and do not replace the title-content check in the gap-splitting logic with
+a bare distance threshold — see the independent-review history above for why that's a regression,
+not a simplification.
 
 **8. `find_tables()` false-positive: narrative/legal prose misclassified as a table — ✅ FIXED**
 `find_tables()` sometimes detects paragraph text as a table: Apple page 71 (debt-indenture
@@ -590,6 +625,16 @@ p94, JPMorgan p133/p237) purely from fraction-only scoring. Adding the numeric-d
 (a real table keeps its figures regardless of how wordy the labels are; prose has essentially
 none) fixed all 5 while leaving every other company's rejection count essentially unchanged —
 re-validated corpus-wide with **zero dangerous rejections remaining**.
+
+⚠️ **Revised after independent code review.** The gate originally ran only on the *merged* group
+from `_merge_fragmented_tables()` (Issue #9), not on each raw `find_tables()` object — so a prose
+fragment sitting next to a real numeric table (e.g. a footnote directly beneath a statement, same
+column alignment, small gap) could have its long-text fraction diluted by the real table's numeric
+cells and escape rejection once merged, and the mirror case — a small legitimate table dragged
+into rejection by a merged-in prose neighbor — was also possible. **Fix:** `table_objs` is now
+filtered with `_looks_like_prose()` per individual object *before* being passed to
+`_merge_fragmented_tables()`; the group-level check after merging is kept as a cheap backstop for
+the rarer case where several individually-fine objects still read as prose combined.
 
 **9. Row-fragmented tables lose their header after 2-3 rows — ✅ FIXED**
 The original diagnosis (Microsoft's page-80 AOCI note): `find_tables()` sometimes detects **each
