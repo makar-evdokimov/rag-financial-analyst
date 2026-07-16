@@ -230,6 +230,120 @@ def _extract_ruled_table(
     return combined, bbox
 
 
+# A cell counts as "long text" (prose-like) at this length and word count — short
+# but wordy row labels ("Cash and due from banks") shouldn't qualify.
+_PROSE_CELL_MIN_LEN = 50
+_PROSE_CELL_MIN_WORDS = 8
+# Fraction of a table's cells that must be long-text before it's even considered
+# for rejection.
+_PROSE_FRAC_THRESHOLD = 0.15
+# Below this many purely-numeric cells, a high long-text fraction is trusted as
+# real prose. At or above it, the table is kept regardless of its label wordiness
+# — see _looks_like_prose.
+_PROSE_MIN_NUMERIC_OVERRIDE = 4
+
+
+def _is_numeric_cell(cell: str) -> bool:
+    """Report whether a table cell is (after stripping $, commas, parens, %) pure digits.
+
+    Args:
+        cell: A single cell string from a pdfplumber table.extract() result.
+
+    Returns:
+        True if the cell holds a number and nothing else.
+    """
+    cell = cell.strip()
+    if not cell or cell in ("-", "—"):
+        return False
+    stripped = cell.replace("$", "").replace(",", "").replace("(", "").replace(")", "").replace("%", "").strip()
+    if not stripped:
+        return False
+    return stripped.replace(".", "", 1).isdigit()
+
+
+def _looks_like_prose(rows: list[list]) -> bool:
+    """Report whether a find_tables() result is narrative text, not a real table.
+
+    find_tables() sometimes misclassifies paragraph text as a table (observed on
+    Apple's debt-indenture covenant language, Goldman's business-segment
+    definitions) — a long run of prose picks up enough incidental line/whitespace
+    structure to look tabular. Left uncaught, it gets pipe-delimited and tagged
+    content_type="table" when it should be ordinary prose.
+
+    A high fraction of long, multi-word cells is the signal, but isn't sufficient
+    on its own: genuine tables can have a few verbose row labels (AOCI-style
+    "net of tax of $X and $Y" footnotes) or a long title cell. Real data survives
+    regardless of how wordy the labels are, so a table is only rejected when
+    numeric content is also scarce.
+
+    Args:
+        rows: Raw table rows from pdfplumber table.extract().
+
+    Returns:
+        True if the table should be treated as prose rather than serialized as
+        a table.
+    """
+    cells = [c for row in rows for c in row if c]
+    if not cells:
+        return False
+
+    long_text_cells = sum(
+        1 for c in cells if len(c) > _PROSE_CELL_MIN_LEN and len(c.split()) > _PROSE_CELL_MIN_WORDS
+    )
+    if (long_text_cells / len(cells)) <= _PROSE_FRAC_THRESHOLD:
+        return False
+
+    numeric_cells = sum(1 for c in cells if _is_numeric_cell(c))
+    return numeric_cells < _PROSE_MIN_NUMERIC_OVERRIDE
+
+
+# Table objects this close vertically (bottom of one to top of the next) are
+# treated as fragments of one table rather than separate tables. Observed gaps:
+# ~13-15pt within a fragmented table's own rows, 44-73pt between genuinely
+# distinct tables on the same page — comfortably separated by this cutoff.
+_TABLE_MERGE_MAX_GAP = 20
+# x0/x1 must agree within this many points to merge — same column layout.
+_TABLE_MERGE_X_TOL = 5
+
+
+def _merge_fragmented_tables(table_objs: list) -> list[list]:
+    """Group adjacent same-page table objects that are fragments of one table.
+
+    find_tables() sometimes detects every data row of an unruled table as its
+    own single-row table object (observed on Microsoft's AOCI note: 13 separate
+    1-row objects; Amazon's lease-cost tables: 12). The 60pt anchor band is
+    designed for one bbox per table — it happens to still reach the true header
+    for the first 2-3 such fragments (rows are ~15-20pt tall, band is 60pt),
+    then the header scrolls out of the window and every later fragment's
+    "anchor" is just the previous few data rows, misread as a header. Merging
+    adjacent fragments into one table object before computing the anchor fixes
+    this at the source, rather than patching the anchor lookup itself.
+
+    Args:
+        table_objs: Raw pdfplumber Table objects from page.find_tables(), in
+            page order.
+
+    Returns:
+        List of groups, each a list of the original Table objects that belong
+        together. A page with no fragmentation yields one single-element group
+        per table, identical to the unmerged behavior.
+    """
+    if not table_objs:
+        return []
+
+    groups = [[table_objs[0]]]
+    for prev, cur in zip(table_objs, table_objs[1:]):
+        px0, _, px1, pbottom = prev.bbox
+        cx0, ctop, cx1, _ = cur.bbox
+        same_columns = abs(px0 - cx0) <= _TABLE_MERGE_X_TOL and abs(px1 - cx1) <= _TABLE_MERGE_X_TOL
+        close_enough = 0 <= (ctop - pbottom) <= _TABLE_MERGE_MAX_GAP
+        if same_columns and close_enough:
+            groups[-1].append(cur)
+        else:
+            groups.append([cur])
+    return groups
+
+
 def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
     """Extract text and tables from each page of a PDF as LangChain Documents.
 
@@ -289,8 +403,22 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
                             ))
                             claimed.append(ruled_bbox)
 
-            for table_obj in table_objs:
-                table_text = _serialize_table(table_obj.extract())
+            # Grouping first: find_tables() sometimes detects every data row of an
+            # unruled table as its own single-row object, and the 60pt anchor band
+            # below is designed for one bbox per table — computed per fragment, it
+            # only reaches the true header for the first 2-3 rows before scrolling
+            # past it. Single-table pages are unaffected (each group has one member,
+            # identical to the unmerged behavior).
+            for group in _merge_fragmented_tables(table_objs):
+                rows = [row for t in group for row in t.extract()]
+                # find_tables() sometimes misclassifies narrative prose as a table
+                # (debt-covenant language, business-segment definitions). Left
+                # unclaimed, it falls through to the normal prose pass below instead
+                # of being pipe-delimited and tagged content_type="table".
+                if _looks_like_prose(rows):
+                    continue
+
+                table_text = _serialize_table(rows)
                 if not table_text or len(table_text.strip()) <= 50:
                     continue
 
@@ -300,7 +428,10 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
                 # separate chunks and neither retrieves well on its own.
                 # find_tables() draws the bounding box below the column-label row,
                 # so this band is also where a statement's year headers come from.
-                x0, top, x1, _ = table_obj.bbox
+                x0 = min(t.bbox[0] for t in group)
+                top = min(t.bbox[1] for t in group)
+                x1 = max(t.bbox[2] for t in group)
+                bottom = max(t.bbox[3] for t in group)
                 band = (x0, max(0, top - _ANCHOR_BAND_HEIGHT), x1, top)
                 header_text = page.crop(band).extract_text(y_tolerance=_ANCHOR_Y_TOLERANCE)
                 if header_text and header_text.strip():
@@ -316,7 +447,7 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
                     page_content=table_text,
                     metadata={**base_meta, "content_type": "table"},
                 ))
-                claimed.append(table_obj.bbox)
+                claimed.append((x0, top, x1, bottom))
 
             if claimed:
                 def outside_claimed(obj, _bboxes=claimed):

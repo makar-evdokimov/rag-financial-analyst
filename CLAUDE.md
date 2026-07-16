@@ -12,7 +12,8 @@ Currently upgrading from **v1** (basic RAG, Streamlit demo) to **v2**:
 - ✅ Hybrid retrieval (BM25 + FAISS, weighted RRF)
 - ✅ Small-to-big retrieval (rank fragments, return full parent table)
 - ⏸️ Fine-tuned financial embeddings (GPL-style, MNR loss, separate training companies) ← PAUSED,
-  see build step 8 / Known Issues #7-10 (ingestion audit found 4 table-extraction bugs first)
+  see build step 8 / Known Issues #7-10. Ingestion audit found 3 real table-extraction bugs
+  (now fixed) + 1 false alarm; blocked on re-ingesting all 12 companies + a fresh eval run
 - AWS deployment (S3 for storage, SageMaker for fine-tuning)
 
 ## Run commands
@@ -526,7 +527,7 @@ Some statements (JPMorgan's Consolidated Balance Sheet, page 169; several "Selec
 Parent Company schedules, often two side by side on one page) are typeset with horizontal-only
 ruling lines — column alignment is whitespace, not a grid. `find_tables()`'s default strategy
 needs vertical lines to infer columns and returns **zero tables** for the whole page; the
-statement then falls through to `extract_text()`, where Known Issue #7b below can also interleave
+statement then falls through to `extract_text()`, where Known Issue #11 below can also interleave
 it into nonsense. Confirmed directly on JPMorgan page 169 (verified as the real balance sheet via
 "Total assets"/"Total liabilities"/"Total stockholders" markers all present): 17 horizontal lines
 spanning the statement width, zero vertical lines, `find_tables()` → 0 objects. Corpus-wide on
@@ -552,8 +553,9 @@ regardless of how those lines were produced.
 **Measured impact (re-ingested 2026-07-16):** table chunks JPMorgan 524 → 629 (+105), Goldman
 Sachs 117 → 298 (+181) — all newly-recovered real data (balance sheet, income statement, segment
 revenue, capital ratios, credit quality stats). Headerless-chunk rate: JPMorgan 89% → 76%, Goldman
-79% → 68%. The residual is Issues #8-10 below, none of which this fix touches — it only recovers
-pages where `find_tables()` found literally nothing. **Zero regression** on the other 10 filings:
+79% → 68% — measured with this fix alone, before Issues #8/#9 below (also fixed the same session)
+were applied; the residual at the time was attributable to those two, not to anything this fix
+missed. **Zero regression** on the other 10 filings:
 gated on `find_tables()` returning empty, verified to trigger 0 times on Apple, Amazon, Meta,
 ExxonMobil, Walmart, Netflix, Microsoft, Chevron, J&J, NVIDIA. Known minor imperfection: a few
 Goldman rows show a duplicated leading fragment (figures correct, just redundant) — not
@@ -568,40 +570,107 @@ Goldman Sachs is training-only, so its re-ingestion doesn't touch the eval harne
 Do not remove the ruled-region fallback, and do not assume `find_tables()` returning `[]` means a
 page has no tabular content — see the evidence above.
 
-**8. `find_tables()` false-positive: narrative/legal prose misclassified as a table — 🔄 IN PROGRESS, not yet fixed**
+**8. `find_tables()` false-positive: narrative/legal prose misclassified as a table — ✅ FIXED**
 `find_tables()` sometimes detects paragraph text as a table: Apple page 71 (debt-indenture
 covenant language — "If an event of default with respect to debt securities of any series...");
 Goldman page 6 (business-segment definitions). These get pipe-delimited and tagged
 `content_type="table"` when they're really prose — of course they carry no numeric header, they
 aren't tables. Scanned corpus-wide: Apple 42% of its `find_tables()` objects are prose, Goldman
-similar, **JPMorgan 66%** (307/462) — the single largest contributor to JPMorgan's headerless-chunk
-rate, bigger than Issue #7. A prose-vs-tabular gate (reject a `find_tables()` result before
-serializing it as a table when a large fraction of its cells are long free-text, so it falls
-through to normal prose extraction instead) was being validated against the whole corpus — checking
-specifically for **dangerous false-positive rejections of real numeric tables** — when this session
-ended. Validation was not complete; no code change has been made to `rag/ingest.py` for this yet.
-Next step: finish that validation (script in scratchpad, not committed), then gate the
-`for table_obj in table_objs:` loop in `extract_text_from_pdf()` on it.
+32%, **JPMorgan 66%** (307/462) — the single largest contributor to JPMorgan's headerless-chunk
+rate, bigger than Issue #7.
 
-**9. Row-fragmented tables lose their header after 2-3 rows — ❌ NOT STARTED**
+**Fix** (`rag/ingest.py`: `_looks_like_prose()`, gates the `for table_obj in table_objs:` loop):
+reject a `find_tables()` result before serializing it as a table when a large fraction of its
+cells are long, multi-word text (`_PROSE_FRAC_THRESHOLD=0.15`) — but only when numeric data is
+*also* scarce (`_PROSE_MIN_NUMERIC_OVERRIDE=4`). The fraction check alone isn't safe: real tables
+can have a few verbose row labels (AOCI-style "net of tax of $X and $Y" footnotes, or a long
+title cell) and still be genuine data — the first version of this gate, tested before deploying,
+produced 5 dangerous false-positive rejections of real numeric tables (Amazon p42/p63, ExxonMobil
+p94, JPMorgan p133/p237) purely from fraction-only scoring. Adding the numeric-density override
+(a real table keeps its figures regardless of how wordy the labels are; prose has essentially
+none) fixed all 5 while leaving every other company's rejection count essentially unchanged —
+re-validated corpus-wide with **zero dangerous rejections remaining**.
+
+**9. Row-fragmented tables lose their header after 2-3 rows — ✅ FIXED**
 The original diagnosis (Microsoft's page-80 AOCI note): `find_tables()` sometimes detects **each
 data row as its own single-row table object** rather than one coherent table (no visible
-separators between rows). The 60pt anchor band was designed for "one table, header right above
-it" — it happens to still reach the true title for the first 2-3 of these row-objects (rows are
-~20pt tall, band is 60pt), then the header scrolls out of the window and every later row-object's
-"anchor" is just the previous few data rows, misread as a header. Confirmed via direct
-`find_tables()` inspection: 13 separate table objects on Microsoft page 80, mostly 1 row each.
-Needs a fix distinct from Issue #7 — merging/coalescing adjacent same-page 1-row table objects
-before computing the anchor, rather than the ruled-region fallback (which only fires when
-`find_tables()` returns nothing at all; this case returns 13 somethings).
+separators between rows) — 13 separate objects on that one page, mostly 1 row each; Amazon's
+lease-cost tables showed the same thing (12 objects). The 60pt anchor band was designed for "one
+table, header right above it" — it happens to still reach the true title for the first 2-3 of
+these row-objects (rows are ~15-20pt tall, band is 60pt), then the header scrolls out of the
+window and every later row-object's "anchor" is just the previous few data rows, misread as a
+header.
 
-**10. Empty anchor + numeric first row misfires `_header_boundary()` — ❌ NOT STARTED**
-Real, single, coherent tables (Walmart page 55, Netflix page 46 — 20-30+ row equity-statement
-rollforwards) with **no** anchor-band text above them, where the first row itself starts with a
-figure (`"Balances as of Feb 1, 2023 | 8,080 | ..."`). `_header_boundary()`'s data-line detector
-fires on that first row, so the fragment is headerless from row zero — no multi-object
-fragmentation involved, unlike Issue #9. Needs its own narrow fix to `_header_boundary()` or the
-anchor-lookup logic.
+**Fix** (`rag/ingest.py`: `_merge_fragmented_tables()`): before the per-table loop, cluster
+adjacent same-page table objects whose x0/x1 agree (within `_TABLE_MERGE_X_TOL=5pt`) and whose
+vertical gap is small (`_TABLE_MERGE_MAX_GAP=20pt` — observed gaps were ~13-15pt within a
+fragmented table's own rows vs. 44-73pt between genuinely distinct tables on the same page, a
+clean separation). Anchor, serialization, and claimed-bbox exclusion all operate on the merged
+group instead of the individual fragment. Verified on Amazon page 55: 12 single-row objects
+correctly merged into the 4 real tables they represent (lease cost, weighted-average terms, and
+both years' lease liabilities), each with the correct header. Single-table pages are unaffected —
+a page with no fragmentation produces one single-element group per table, identical to the
+unmerged behavior.
+
+**10. "Empty anchor + numeric first row" — 🚫 RETRACTED, was never a real bug**
+Originally diagnosed from Walmart page 55 and Netflix page 46 (both 20-30+ row equity-statement
+rollforwards) as: no anchor-band text above the table, first row starts with a figure, so
+`_header_boundary()`'s data-line detector fires immediately and the fragment is headerless from
+row zero. **This diagnosis was wrong** — built from the chunked pkl output plus the crude
+"year token in first 120 chars" proxy metric, not from directly checking the anchor band the way
+Issues #7/#8/#9 were verified. Doing that check: the anchor band is **not** empty on either page —
+it correctly finds and repeats the full column-header block
+(`"(Amounts in millions) Shares Amount Par Value Earnings Loss Equity Interest Equity"` for
+Walmart) on every split fragment. The proxy metric flagged these chunks because rollforward
+tables label rows by **date** (`"Balances as of February 1, 2023"`), not by year-column, so there
+was never a 4-digit year token near the top of the chunk to match — a measurement artifact, not
+an ingestion defect. No code change needed. Lesson for next time: verify a diagnosis against the
+actual anchor-band/pipeline output before trusting a proxy metric, the way the other three issues
+were confirmed.
+
+**11. Two-column page layout garbles prose text into nonsense — JPMorgan and Goldman only, ❌ NOT STARTED**
+`extract_text_from_pdf()` calls plain `page.extract_text()` / `page.filter(...).extract_text()`
+with no column awareness. JPMorgan and Goldman's body text is genuinely two-column; pdfplumber's
+default line reconstruction clusters words by y-coordinate only and sorts left-to-right within
+that band, so on a two-column page it splices unrelated sentences from the left and right columns
+into one incoherent line. Confirmed on JPMorgan page 5 and Goldman page 4 — e.g. *"...we mean the
+consolidated subsidiaries of Group Inc. References to 'this Form 10-K' are to our Annual Report
+on Form 10-K for the year ended December 31, 2025. All references to 2025, 2024 and 2023 refer to
+our years ended, or the dates, as the context requires, December 31, **changes to our segments as
+we continued to narrow our** 2025, December 31, 2024 and December 31, 2023..."* — two sentences
+from different columns interleaved mid-thought. Checked all other 10 filings with a gutter-based
+heuristic (does >85% of lines avoid having any word straddle the page's horizontal midpoint) —
+all clean; ExxonMobil's 3 initial heuristic hits were a false positive (wide multi-column data
+tables, verified coherent by reading the actual text).
+
+**Why it matters:** not a minor edge case for these two companies — prose is 86% of JPMorgan's
+chunks and 98% of Goldman's. Dense retrieval is hit hardest (a spliced sentence embeds as
+semantic noise); BM25 is comparatively less affected since it doesn't care about word order, only
+term presence.
+
+**Not started.** A real fix needs genuine column-boundary detection (find the gutter — the
+largest vertical band with no word bounding boxes — then crop and extract each column separately
+and concatenate) before falling back to plain `extract_text()` for genuinely single-column pages.
+Deferred in favor of Issues #7-10 (table-extraction bugs affecting all 12 companies); this one is
+scoped to JPMorgan and Goldman specifically.
+
+**12. Microsoft and Chevron PDFs are ~26 minutes slow to open via `pdfplumber` — not a hang, no fix needed**
+Isolated to the exact call: `pdfminer.six`'s `PDFParser(f)` is instant, the next line
+`PDFDocument(parser)` (trailer/xref-table resolution) is what's slow — confirmed by letting it run
+uninterrupted rather than assuming it was stuck: 1560.45s (~26 min) for Microsoft, then the rest
+of parsing in under 0.2s more. `pypdfium2` (a different PDF engine, already a dependency via
+`pdfplumber`) opens the identical bytes in 0.01s, so the files aren't corrupted — this is
+`pdfminer.six` taking a slow/degenerate xref-recovery path on these two files' xref structure
+specifically. Both `pdfminer.six`/`pdfplumber` install dates and the PDF files' mtimes predate
+this being noticed, so nothing changed — it was always this slow, it just went unnoticed inside
+the original `ingest_training_companies.py` run (over an hour elapsed between the PDF being added
+and the index being written, plenty of room for a silent 26-minute stall). **Tested and ruled
+out:** downgrading `pdfminer.six` alone (an older version opens both files in ~1.1s) — but
+`pdfplumber==0.11.9` hard-requires `pdfminer.six==20251230` in its own metadata and crashes on
+the older version with `AttributeError: 'LTRect' object has no attribute 'original_path'`, a real
+internal-API dependency, not just a cautious pin. **No fix needed or attempted** — budget ~25-30
+extra minutes for these two specifically in any full re-ingestion run (background it / use a
+generous timeout), same as any other slow job.
 
 ## Coding conventions
 - Type hints on all function signatures
@@ -632,12 +701,14 @@ anchor-lookup logic.
 8. ⏸️ **Fine-tune embeddings** — GPL-style training data generation + MNR fine-tuning of
    `all-MiniLM-L6-v2`. Scripts written; ingestion + training not yet run.
    See "Fine-tuning pipeline" section below for the full methodology. **PAUSED as of
-   2026-07-16**: a spot-check of training-pair quality surfaced four table-extraction bugs
-   (Known Issues #7-10) affecting both the training and eval corpora, deep enough that
-   generating training pairs or re-running eval on top of them would need redoing once
-   ingestion is fixed. Resume only after Issues #8-10 are resolved (or explicitly deferred)
-   and all 12 companies are re-ingested. Issue #7 is already fixed and re-ingested for
-   JPMorgan/Goldman specifically — see the Known Issues section.
+   2026-07-16**: a spot-check of training-pair quality surfaced four suspected table-extraction
+   bugs (Known Issues #7-10) affecting both the training and eval corpora. Three were real and
+   are now **fixed in `rag/ingest.py`** (#7, #8, #9); the fourth (#10) turned out not to be a
+   bug on closer inspection. Code-side, the audit is done. **Still blocking resume:** only
+   JPMorgan and Goldman have been re-ingested (with #7 only, not yet #8/#9) — the other 10
+   companies' saved indexes predate all three fixes. Resume only after a full re-ingestion of
+   all 12 companies with the current `rag/ingest.py` and a fresh eval run to confirm no
+   regression. See the Known Issues section for the fixes and their validation.
 9. **AWS deployment** — S3 for PDFs/indexes, SageMaker Training Job for fine-tuning,
    FastAPI serving layer
 
@@ -744,6 +815,6 @@ The dense-only run is the more diagnostic signal: if `v6_finetuned_dense` recall
   which metrics the backend can actually affect (`context_precision`/`context_recall` cannot)
 - Do not assume `find_tables()` returning `[]` means a page has no tabular content — it missed
   JPMorgan's entire Consolidated Balance Sheet this way. See Known Issue #7.
-- Do not resume fine-tuning step 8 (training data generation, MNR training) until Known Issues
-  #8-10 are resolved or explicitly deferred — both the training and eval corpora are affected,
-  and generating training pairs or re-running eval on top of unfixed ingestion would need redoing.
+- Do not resume fine-tuning step 8 (training data generation, MNR training) until all 12
+  companies are re-ingested with the current `rag/ingest.py` (Issues #7-9 fixed it, but only
+  JPMorgan/Goldman have been re-ingested so far) and a fresh eval run confirms no regression.
