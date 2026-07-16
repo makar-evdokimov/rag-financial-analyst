@@ -104,6 +104,131 @@ _ANCHOR_Y_TOLERANCE = 1
 # Height of the band above a table's bounding box that is treated as its heading.
 _ANCHOR_BAND_HEIGHT = 60
 
+# Financial figures carry thousands separators ("111,482") or are parenthesised
+# negatives ("(794)"). Column labels ("September 27,", "2025 2024 2023") carry
+# neither. This is what separates a table's header block from its data rows.
+_DATA_FIGURE = re.compile(r"\d{1,3}(?:,\d{3})+|\(\d")
+
+# A ruled region (see _detect_ruled_regions) needs at least this many horizontal
+# rules sharing the same x-span — a couple of decorative rules elsewhere on a
+# page shouldn't trigger the fallback.
+_RULED_MIN_LINES = 4
+# A horizontal rule must span at least this fraction of the page width to count
+# — short underlines (e.g. beneath a single heading) aren't statement rules.
+# Statements can appear side by side (a balance sheet next to an income
+# statement, each ruled across its own half of the page), so this is a floor
+# on one region's width, not a requirement that a rule cross the whole page.
+_RULED_MIN_WIDTH_FRAC = 0.25
+# Lines are grouped into the same region when their x0/x1 agree within this
+# many points, so repeated rules at the same margins are treated as one table.
+_RULED_X_CLUSTER_TOL = 5
+# find_tables() already handles genuinely gridded tables; more than this many
+# vertical rules means the page isn't the horizontal-only-rule case this targets.
+_RULED_MAX_VERTICAL = 1
+_RULED_MIN_VLINE_HEIGHT = 20
+
+
+def _detect_ruled_regions(
+    page: "pdfplumber.page.Page",
+) -> list[tuple[float, float, list[float]]] | None:
+    """Detect horizontal-rules-only financial statement layout(s) on a page.
+
+    find_tables()'s default strategy infers columns from vertical lines. Some
+    statements (observed on JPMorgan's Consolidated Balance Sheet, and on
+    supplementary schedules presenting two statements side by side) are ruled
+    with horizontal lines only — column alignment is whitespace, not a grid —
+    so find_tables() returns nothing and the statement falls through to prose
+    extraction instead. Horizontal rules are clustered by x-span so side-by-side
+    statements are kept as separate regions rather than merged into one.
+
+    Args:
+        page: A pdfplumber Page.
+
+    Returns:
+        List of (x0, x1, sorted_y_positions) per qualifying region, or None if
+        the page has no such region (or has enough vertical ruling that
+        find_tables() is the right tool for it).
+    """
+    n_vertical = sum(
+        1
+        for line in page.lines
+        if abs(line["x0"] - line["x1"]) < 0.5
+        and (line["bottom"] - line["top"]) >= _RULED_MIN_VLINE_HEIGHT
+    )
+    if n_vertical > _RULED_MAX_VERTICAL:
+        return None
+
+    width = page.width
+    candidates = [
+        line
+        for line in page.lines
+        if abs(line["top"] - line["bottom"]) < 0.5
+        and (line["x1"] - line["x0"]) >= _RULED_MIN_WIDTH_FRAC * width
+    ]
+    if not candidates:
+        return None
+
+    clusters: list[dict] = []
+    for line in candidates:
+        x0, x1, y = line["x0"], line["x1"], round(line["top"], 1)
+        for c in clusters:
+            if abs(c["x0"] - x0) <= _RULED_X_CLUSTER_TOL and abs(c["x1"] - x1) <= _RULED_X_CLUSTER_TOL:
+                c["ys"].add(y)
+                break
+        else:
+            clusters.append({"x0": x0, "x1": x1, "ys": {y}})
+
+    regions = [
+        (c["x0"], c["x1"], sorted(c["ys"])) for c in clusters if len(c["ys"]) >= _RULED_MIN_LINES
+    ]
+    return regions or None
+
+
+def _extract_ruled_table(
+    page: "pdfplumber.page.Page", x0: float, x1: float, y_positions: list[float]
+) -> tuple[str, tuple[float, float, float, float]] | None:
+    """Serialize a ruled statement by extracting plain text row-band by row-band.
+
+    Crops the region between each consecutive pair of horizontal rules (within
+    this region's own x-span, so a side-by-side neighbor isn't pulled in) and
+    calls plain extract_text() on it — sidestepping cell/column detection
+    entirely, since that's exactly what fails on these pages. Within one row
+    band there is no cross-row interleaving to garble (unlike the two-column
+    case), so this reproduces label-and-figure lines cleanly.
+
+    Args:
+        page: A pdfplumber Page.
+        x0: Left edge of this region.
+        x1: Right edge of this region.
+        y_positions: Horizontal-rule y-positions from _detect_ruled_regions.
+
+    Returns:
+        (serialized_text, bbox) where bbox covers the full ruled region for
+        exclusion from the page's prose pass, or None if no usable financial
+        data was found (guards against decorative rules with no real table).
+    """
+    band_lines = []
+    for y0, y1 in zip(y_positions, y_positions[1:]):
+        if y1 - y0 < 3:
+            continue
+        # Default y_tolerance (3) merges two nearby text runs character-by-character
+        # (see the anchor-band note above _ANCHOR_Y_TOLERANCE) — some row bands here
+        # hold sub-columns of their own (e.g. an exhibit index's description and its
+        # incorporated-by-reference note), so the same tight tolerance is needed here.
+        band_text = page.crop((x0, y0, x1, y1)).extract_text(y_tolerance=_ANCHOR_Y_TOLERANCE)
+        if band_text and band_text.strip():
+            band_lines.append(band_text.strip())
+
+    if not band_lines:
+        return None
+
+    combined = "\n".join(band_lines)
+    if len(combined) <= 50 or not _DATA_FIGURE.search(combined):
+        return None
+
+    bbox = (x0, y_positions[0], x1, y_positions[-1])
+    return combined, bbox
+
 
 def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
     """Extract text and tables from each page of a PDF as LangChain Documents.
@@ -144,6 +269,25 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
             # claims nothing, so its text still reaches the prose rather than being
             # excluded from both and dropped from the corpus entirely.
             claimed = []
+
+            # find_tables()'s default strategy needs vertical lines to infer columns.
+            # Some statements are ruled with horizontal lines only (no grid), so it
+            # finds nothing at all and the statement falls through to prose — where
+            # a two-column page (see the column-garbling issue elsewhere) can also
+            # interleave it into nonsense. Only attempted when find_tables() found
+            # nothing, so pages it already handles are untouched.
+            if not table_objs:
+                ruled_regions = _detect_ruled_regions(page)
+                if ruled_regions:
+                    for rx0, rx1, rys in ruled_regions:
+                        ruled_result = _extract_ruled_table(page, rx0, rx1, rys)
+                        if ruled_result:
+                            ruled_text, ruled_bbox = ruled_result
+                            documents.append(Document(
+                                page_content=ruled_text,
+                                metadata={**base_meta, "content_type": "table"},
+                            ))
+                            claimed.append(ruled_bbox)
 
             for table_obj in table_objs:
                 table_text = _serialize_table(table_obj.extract())
@@ -208,12 +352,6 @@ _TABLE_ROW_OVERLAP = 1
 # Ceiling on the repeated header block. A table whose header cannot be found would
 # otherwise repeat most of itself onto every fragment.
 _MAX_HEADER_LINES = 6
-
-# Financial figures carry thousands separators ("111,482") or are parenthesised
-# negatives ("(794)"). Column labels ("September 27,", "2025 2024 2023") carry
-# neither. This is what separates a table's header block from its data rows.
-_DATA_FIGURE = re.compile(r"\d{1,3}(?:,\d{3})+|\(\d")
-
 
 def _is_data_line(line: str) -> bool:
     """Report whether a serialized table line carries financial figures.

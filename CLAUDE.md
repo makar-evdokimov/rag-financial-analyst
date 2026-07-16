@@ -11,7 +11,8 @@ Currently upgrading from **v1** (basic RAG, Streamlit demo) to **v2**:
 - ✅ Dual LLM backend (Anthropic SDK `api` or `claude -p` subprocess `cli`)
 - ✅ Hybrid retrieval (BM25 + FAISS, weighted RRF)
 - ✅ Small-to-big retrieval (rank fragments, return full parent table)
-- 🔄 Fine-tuned financial embeddings (GPL-style, MNR loss, separate training companies) ← IN PROGRESS
+- ⏸️ Fine-tuned financial embeddings (GPL-style, MNR loss, separate training companies) ← PAUSED,
+  see build step 8 / Known Issues #7-10 (ingestion audit found 4 table-extraction bugs first)
 - AWS deployment (S3 for storage, SageMaker for fine-tuning)
 
 ## Run commands
@@ -513,6 +514,95 @@ pipe-delimited rows instead.
 Not introduced by any v2 changes. The chunk ranks in retrieval but the LLM correctly ignores it
 and falls back to other chunks. Track for future EDGAR HTML ingestion path.
 
+### 🔍 Ingestion audit (started 2026-07-16) — four distinct table-extraction bugs found
+
+Triggered by spot-checking fine-tuning training-pair quality: a large fraction of table chunks
+across **every** company (62% training corpus, 77% eval corpus, up to 89% for JPMorgan) carry no
+fiscal-year header. That one symptom turned out to have four separate causes. Only the first is
+fixed so far.
+
+**7. `find_tables()` misses statements ruled with horizontal-only lines — ✅ FIXED for JPMorgan/Goldman**
+Some statements (JPMorgan's Consolidated Balance Sheet, page 169; several "Selected Metrics" and
+Parent Company schedules, often two side by side on one page) are typeset with horizontal-only
+ruling lines — column alignment is whitespace, not a grid. `find_tables()`'s default strategy
+needs vertical lines to infer columns and returns **zero tables** for the whole page; the
+statement then falls through to `extract_text()`, where Known Issue #7b below can also interleave
+it into nonsense. Confirmed directly on JPMorgan page 169 (verified as the real balance sheet via
+"Total assets"/"Total liabilities"/"Total stockholders" markers all present): 17 horizontal lines
+spanning the statement width, zero vertical lines, `find_tables()` → 0 objects. Corpus-wide on
+JPMorgan: of 462 `find_tables()` objects total, 307 (66%) were prose misclassified as tables
+(Issue #8) and the handful of genuinely numeric ones topped out at 9 rows — nothing resembling an
+actual balance sheet. The real financial statements were **completely absent** from table-aware
+extraction, not just poorly headed.
+
+**Fix** (`rag/ingest.py`: `_detect_ruled_regions()` + `_extract_ruled_table()`): when
+`find_tables()` returns nothing for a page, cluster its horizontal lines by x-span — so
+side-by-side statements are kept as separate regions rather than merged — and require ≥4 lines
+sharing the same span (`_RULED_MIN_LINES`, `_RULED_MIN_WIDTH_FRAC=0.25`). For each qualifying
+region, crop the band between each consecutive pair of lines and call plain
+`extract_text(y_tolerance=_ANCHOR_Y_TOLERANCE)` on it — sidestepping cell/column detection
+entirely, since that's exactly what fails on these pages. `y_tolerance=1` matters here for the
+same character-interleaving reason as the anchor band above: without it, ruled regions with an
+embedded sub-column (an exhibit index's description next to its incorporated-by-reference note)
+produced `"JfiPleMdo Mrgaarcnh C 1h7a, s2e0 2&1 C).o."` for "Filed March 17, 2021 & Co.". The first
+band (date/units line, no figures) becomes the header naturally — `_header_boundary()` and
+`_split_table_doc()` need no changes, since they already operate on newline-separated lines
+regardless of how those lines were produced.
+
+**Measured impact (re-ingested 2026-07-16):** table chunks JPMorgan 524 → 629 (+105), Goldman
+Sachs 117 → 298 (+181) — all newly-recovered real data (balance sheet, income statement, segment
+revenue, capital ratios, credit quality stats). Headerless-chunk rate: JPMorgan 89% → 76%, Goldman
+79% → 68%. The residual is Issues #8-10 below, none of which this fix touches — it only recovers
+pages where `find_tables()` found literally nothing. **Zero regression** on the other 10 filings:
+gated on `find_tables()` returning empty, verified to trigger 0 times on Apple, Amazon, Meta,
+ExxonMobil, Walmart, Netflix, Microsoft, Chevron, J&J, NVIDIA. Known minor imperfection: a few
+Goldman rows show a duplicated leading fragment (figures correct, just redundant) — not
+investigated further.
+
+🚨 **JPMorgan is an eval company.** `data/indexes/JPMorgan Chase.pkl` was regenerated with this
+fix; every eval run from now on reflects the new corpus. **v1-v5 in the table below do not** — do
+not compare a fresh run against that history without re-running the full 6-company eval, and
+expect JPMorgan's numbers specifically (context_recall was 0.146, the corpus's weakest) to move.
+Goldman Sachs is training-only, so its re-ingestion doesn't touch the eval harness.
+
+Do not remove the ruled-region fallback, and do not assume `find_tables()` returning `[]` means a
+page has no tabular content — see the evidence above.
+
+**8. `find_tables()` false-positive: narrative/legal prose misclassified as a table — 🔄 IN PROGRESS, not yet fixed**
+`find_tables()` sometimes detects paragraph text as a table: Apple page 71 (debt-indenture
+covenant language — "If an event of default with respect to debt securities of any series...");
+Goldman page 6 (business-segment definitions). These get pipe-delimited and tagged
+`content_type="table"` when they're really prose — of course they carry no numeric header, they
+aren't tables. Scanned corpus-wide: Apple 42% of its `find_tables()` objects are prose, Goldman
+similar, **JPMorgan 66%** (307/462) — the single largest contributor to JPMorgan's headerless-chunk
+rate, bigger than Issue #7. A prose-vs-tabular gate (reject a `find_tables()` result before
+serializing it as a table when a large fraction of its cells are long free-text, so it falls
+through to normal prose extraction instead) was being validated against the whole corpus — checking
+specifically for **dangerous false-positive rejections of real numeric tables** — when this session
+ended. Validation was not complete; no code change has been made to `rag/ingest.py` for this yet.
+Next step: finish that validation (script in scratchpad, not committed), then gate the
+`for table_obj in table_objs:` loop in `extract_text_from_pdf()` on it.
+
+**9. Row-fragmented tables lose their header after 2-3 rows — ❌ NOT STARTED**
+The original diagnosis (Microsoft's page-80 AOCI note): `find_tables()` sometimes detects **each
+data row as its own single-row table object** rather than one coherent table (no visible
+separators between rows). The 60pt anchor band was designed for "one table, header right above
+it" — it happens to still reach the true title for the first 2-3 of these row-objects (rows are
+~20pt tall, band is 60pt), then the header scrolls out of the window and every later row-object's
+"anchor" is just the previous few data rows, misread as a header. Confirmed via direct
+`find_tables()` inspection: 13 separate table objects on Microsoft page 80, mostly 1 row each.
+Needs a fix distinct from Issue #7 — merging/coalescing adjacent same-page 1-row table objects
+before computing the anchor, rather than the ruled-region fallback (which only fires when
+`find_tables()` returns nothing at all; this case returns 13 somethings).
+
+**10. Empty anchor + numeric first row misfires `_header_boundary()` — ❌ NOT STARTED**
+Real, single, coherent tables (Walmart page 55, Netflix page 46 — 20-30+ row equity-statement
+rollforwards) with **no** anchor-band text above them, where the first row itself starts with a
+figure (`"Balances as of Feb 1, 2023 | 8,080 | ..."`). `_header_boundary()`'s data-line detector
+fires on that first row, so the fragment is headerless from row zero — no multi-object
+fragmentation involved, unlike Issue #9. Needs its own narrow fix to `_header_boundary()` or the
+anchor-lookup logic.
+
 ## Coding conventions
 - Type hints on all function signatures
 - Docstrings on public functions: one-line summary + Args + Returns
@@ -539,10 +629,15 @@ and falls back to other chunks. Track for future EDGAR HTML ingestion path.
    256-token limit), but return the **full parent table** to the LLM. Fragment metadata carries
    `parent_content`; `retrieve()` expands and deduplicates by parent identity. All four metrics
    improved: answer_relevancy +0.0785, context_precision +0.0298, context_recall +0.0094.
-8. 🔄 **Fine-tune embeddings** — GPL-style training data generation + MNR fine-tuning of
-   `all-MiniLM-L6-v2`. Scripts written; ingestion + training not yet run. Attacks the dense
-   leg's vocabulary gap: JPMorgan 0.0% and ExxonMobil 11.4% figure coverage under dense.
-   See "Fine-tuning pipeline" section below for the full methodology. ← IN PROGRESS
+8. ⏸️ **Fine-tune embeddings** — GPL-style training data generation + MNR fine-tuning of
+   `all-MiniLM-L6-v2`. Scripts written; ingestion + training not yet run.
+   See "Fine-tuning pipeline" section below for the full methodology. **PAUSED as of
+   2026-07-16**: a spot-check of training-pair quality surfaced four table-extraction bugs
+   (Known Issues #7-10) affecting both the training and eval corpora, deep enough that
+   generating training pairs or re-running eval on top of them would need redoing once
+   ingestion is fixed. Resume only after Issues #8-10 are resolved (or explicitly deferred)
+   and all 12 companies are re-ingested. Issue #7 is already fixed and re-ingested for
+   JPMorgan/Goldman specifically — see the Known Issues section.
 9. **AWS deployment** — S3 for PDFs/indexes, SageMaker Training Job for fine-tuning,
    FastAPI serving layer
 
@@ -647,3 +742,8 @@ The dense-only run is the more diagnostic signal: if `v6_finetuned_dense` recall
   chunk of pure headings that outranks the table it names. See "The anchor band" above.
 - Do not compare any eval run against `v2_tables_v3` across a backend change without checking
   which metrics the backend can actually affect (`context_precision`/`context_recall` cannot)
+- Do not assume `find_tables()` returning `[]` means a page has no tabular content — it missed
+  JPMorgan's entire Consolidated Balance Sheet this way. See Known Issue #7.
+- Do not resume fine-tuning step 8 (training data generation, MNR training) until Known Issues
+  #8-10 are resolved or explicitly deferred — both the training and eval corpora are affected,
+  and generating training pairs or re-running eval on top of unfixed ingestion would need redoing.
