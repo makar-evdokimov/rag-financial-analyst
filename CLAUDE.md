@@ -296,6 +296,7 @@ and chunks contain 2 of them, recall = 0.67.
 | v4_hybrid | 🚨 0.8429 | 🚨 0.6129 | ✅ **0.4367** | ✅ **0.3991** | cli judge (clean), **cli answerer (contaminated)**, hybrid |
 | **v4_hybrid_api** | ✅ **0.8648** | ✅ **0.6237** | ✅ 0.3882 | ✅ **0.5107** | ✅✅ api judge **and** api answerer — the only fully clean run |
 | **v5_hybrid_s2b** | ✅ **0.8694** | ✅ **0.7022** | ✅ **0.4180** | ✅ **0.5201** | ✅✅ api, k=8, hybrid, **small-to-big retrieval** |
+| v6_ingestion_fixed | 0.8625 | 0.7012 | 0.4111 | 0.5196 | same config as v5, **corpus rebuilt** with Known Issues #7-9 fixed (all 12 companies re-ingested) |
 
 **`v4_dense` → `v4_hybrid` is the trustworthy experiment — for the context metrics only.**
 Same ingestion, same isolated judge, same k=8; only `--mode` differs.
@@ -382,6 +383,69 @@ explanations: (a) the api judge was already more lenient on recall (0.5107 vs cl
 the ceiling is closer; (b) the weak companies (ExxonMobil, JPMorgan) have a retrieval problem
 that small-to-big cannot fix — their answer rows never rank in the top-k at all, so expanding
 whatever fragment does appear doesn't help.
+
+#### Ingestion fixes — `v5_hybrid_s2b` → `v6_ingestion_fixed`
+
+Same config as v5 (api backend, k=8, hybrid, small-to-big retrieval) — only the corpus differs.
+All 12 companies were re-ingested with Known Issues #7 (ruled-table recovery), #8 (prose
+misclassified as tables), and #9 (row-fragmented tables) fixed. This is the first eval run against
+that corpus.
+
+| | faithfulness | answer_relevancy | context_precision | context_recall |
+|---|---|---|---|---|
+| v5_hybrid_s2b | 0.8694 | 0.7022 | 0.4180 | 0.5201 |
+| **v6_ingestion_fixed** | 0.8625 | 0.7012 | 0.4111 | 0.5196 |
+| Δ | −0.0069 | −0.0010 | −0.0069 | −0.0005 |
+
+**All four metrics are flat — within noise for a 48-pair sample, not a regression.** Both runs
+score 47/48 for faithfulness (same denominator, directly comparable). Read alongside the
+per-company breakdown, not just the aggregate:
+
+| Company | faithfulness Δ | answer_relevancy Δ | context_precision Δ | context_recall Δ |
+|---|---|---|---|---|
+| Apple | +0.0235 | −0.0087 | +0.0759 | −0.0179 |
+| Amazon | −0.0098 | −0.0116 | +0.0731 | +0.0417 |
+| Meta | −0.0242 (n=8→7) | −0.0146 | −0.0292 | +0.0042 |
+| Walmart | +0.0279 (n=7→8) | **+0.1157** | −0.0853 | −0.0406 |
+| JPMorgan Chase | +0.0615 | −0.0904 | +0.0658 | +0.0142 |
+| ExxonMobil | −0.1187 | +0.0041 | −0.1417 | −0.0042 |
+
+**Why the flat aggregate doesn't mean the fixes didn't matter — and why JPMorgan's per-company
+gain shouldn't be over-read either:** JPMorgan gained on context_precision/recall (+0.0658/+0.0142)
+and ExxonMobil dropped sharply on the same two metrics (−0.1417/−0.0042 — precision only, recall is
+flat), and these roughly offset across a 6-company mean. But the size of these swings needs a
+control, and there is one sitting right in this table: **Walmart's ingestion barely changed at
+all** (a separate page-by-page diff found only 1 of 207 pages different), yet its
+answer_relevancy moved +0.1157 and context_precision moved −0.0853 — swings as large as anything
+attributed to JPMorgan or ExxonMobil above. That means most of the per-company movement in this
+table, in both directions, is question-level and judge-level noise on an 8-pair-per-company
+sample, not a signal reliably tied to which companies' ingestion actually changed.
+
+Digging into ExxonMobil's specific regression (its two largest movements) supports this reading
+rather than a real quality drop:
+- **context_precision** (exxonmobil_008, driving nearly the entire company-level swing): the
+  retrieved chunk set was almost unchanged (6 of 8 pages identical between runs), and the
+  top-ranked chunk — containing the exact `$228.2 billion` figure matching ground truth — is
+  byte-identical text in both runs. The judge called the full retrieved set "relevant" in v5
+  (precision 1.000) and "not relevant" in v6 (precision 0.000) for that same evidence — a judge
+  classification flip, not a retrieval change.
+- **faithfulness** (moved on 6 of 8 ExxonMobil questions, one of them *up* substantially): page
+  numbers retrieved stayed nearly identical, but small-to-big retrieval expands a ranked fragment
+  to its full parent table, and the row-fragment-merge fix (#9) changed what many parent tables
+  actually contain. The LLM is plausibly writing genuinely different (not necessarily worse)
+  answers from correctly-changed source content, and faithfulness scores each new answer
+  independently — noisy on a per-question basis, not evidence of degraded retrieval.
+
+**Bottom line:** treat `v6_ingestion_fixed` as a valid, current baseline. The structural
+improvements from Issues #7-9 (recovering JPMorgan's previously-invisible balance sheet,
+eliminating prose-as-table and headerless-fragment corruption corpus-wide) are independently
+verified at the corpus level and real, but they are not the dominant lever for *this specific
+48-question benchmark* — JPMorgan and ExxonMobil remain the two weakest companies by a wide margin
+(context_recall ~0.25-0.31 vs ~0.60-0.72 for the other four), most plausibly because JPMorgan's
+still-unfixed two-column garbling (Issue #11, 86% of its chunks) caps how much a table-extraction
+fix alone can move it, and ExxonMobil's weakness was never diagnosed as an ingestion bug in the
+first place (its two-column check came back clean) — it looks more like the dense-embedding
+vocabulary gap that fine-tuning (step 8, still paused) was scoped to address.
 
 #### The contaminated runs, and what they did and did not distort
 
@@ -602,10 +666,11 @@ Netflix, Microsoft, Chevron, J&J, NVIDIA. Known minor imperfection: a few Goldma
 duplicated leading fragment (figures correct, just redundant) — not investigated further.
 
 🚨 **JPMorgan is an eval company.** `data/indexes/JPMorgan Chase.pkl` was regenerated with this
-fix; every eval run from now on reflects the new corpus. **v1-v5 in the table below do not** — do
-not compare a fresh run against that history without re-running the full 6-company eval, and
-expect JPMorgan's numbers specifically (context_recall was 0.146, the corpus's weakest) to move.
-Goldman Sachs is training-only, so its re-ingestion doesn't touch the eval harness.
+fix (plus #8/#9); every eval run from now on reflects the new corpus. **v1-v5 in the table below
+do not** — do not compare a fresh run against that history directly. `v6_ingestion_fixed` is the
+first run against the new corpus — see its writeup below for the actual before/after, including
+why the aggregate barely moved despite real per-company changes. Goldman Sachs is training-only,
+so its re-ingestion doesn't touch the eval harness.
 
 Do not remove the ruled-region fallback, and do not assume `find_tables()` returning `[]` means a
 page has no tabular content — see the evidence above. Do not reintroduce gap-based splitting to
