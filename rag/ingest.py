@@ -245,6 +245,180 @@ def _extract_ruled_table(
     return combined, bbox
 
 
+# Known Issue #11: JPMorgan and Goldman's body text is genuinely two-column.
+# extract_text() clusters words by y-coordinate only and sorts left-to-right within
+# that band, so on a two-column page it splices unrelated sentences from the left
+# and right columns into one incoherent line — e.g. "...on Form 10-K for the year
+# ended December 31, 2025. All references to 2025, 2024 and 2023 refer to our years
+# ended, or the dates, as the context requires, December 31, changes to our segments
+# as we continued to narrow our 2025, December 31, 2024..." (two unrelated sentences
+# interleaved mid-thought). Deliberately scoped to these two companies rather than
+# detected generically: the same gutter-detection geometry fires on wide financial
+# tables and reference lists (exhibit indices, signature blocks, benefit-plan
+# tables of contents) that other companies use, where a label and its data sit in
+# different columns of the *same row* — splitting those at the gutter separates a
+# label from its own figure rather than recovering two independent columns, a
+# regression of the same kind as Known Issue #5. JPMorgan and Goldman's own
+# exhibit indices and signature pages were checked and don't have this shape (each
+# record — one exhibit, one signature block — sits entirely within one column, so
+# splitting is safe there), but that isn't guaranteed to hold for a company this
+# was never scoped to. A per-page numeric-density guard (below) still applies
+# within these two companies, since even they occasionally run a numeric table
+# beside a paragraph rather than one below the other.
+_TWO_COLUMN_COMPANIES = {"JPMorgan Chase", "Goldman Sachs"}
+
+# The gutter is searched for within this fraction of the page width so a narrow
+# incidental gap near either margin isn't mistaken for a column boundary.
+_COLUMN_GUTTER_X_FRAC_RANGE = (0.3, 0.7)
+# Minimum width of the widest word-free vertical band to count as a real gutter.
+_COLUMN_GUTTER_MIN_WIDTH = 10
+# Each side must have this many words before a split is trusted — guards against
+# a stray word or page number near mid-page creating a spurious gap.
+_COLUMN_MIN_WORDS_PER_SIDE = 15
+# A wide financial table beside a paragraph (JPMorgan p120, p146, p281; Goldman
+# p87) produces a gutter too, but splitting it is unsafe when it isn't a clean
+# "table entirely in one column" — Goldman page 153 measured 0.299 (just under a
+# naive 0.3 cutoff) and turned out to be the gutter cutting through an actual wide
+# table, producing mid-word fragments ("ied in the", "resents the" — the tails of
+# "carried in the", "represents the") instead of coherent text on either side.
+# 0.25 keeps a margin below that observed failure.
+_COLUMN_MAX_NUMERIC_FRAC = 0.25
+_NUMERIC_TOKEN = re.compile(r"^[\$\(]?-?[\d,]*\.?\d+%?\)?$")
+# A bare integer ("2025", a section number, a page reference) matches
+# _NUMERIC_TOKEN but appears constantly in ordinary prose — counting it as
+# numeric only ever inflates a genuine prose column's density, pushing safe
+# pages toward the reject threshold for no real reason. Real financial figures
+# almost always carry one of these markers (thousands separator, decimal, $,
+# %, or a parenthesized negative), the same distinction _DATA_FIGURE draws
+# elsewhere in this file, so requiring one here recovers those false negatives
+# without weakening the guard: Goldman page 153's actual figures ("$436,298",
+# "20,358", "1.2%") all keep a marker and are still counted.
+_NUMERIC_MARKER = re.compile(r"[,.$%()]")
+
+
+def _is_numeric_word(word: str) -> bool:
+    """Report whether an extracted word is a financial-formatted number.
+
+    Args:
+        word: A single word string from pdfplumber's extract_words().
+
+    Returns:
+        True if the word is a number carrying financial formatting (thousands
+        separator, decimal, $, %, parens) or a placeholder dash for a zero
+        figure. A bare integer with none of those markers doesn't count.
+    """
+    word = word.strip()
+    if word in ("-", "—", "–"):
+        return True
+    if not (_NUMERIC_TOKEN.match(word) and any(c.isdigit() for c in word)):
+        return False
+    return bool(_NUMERIC_MARKER.search(word))
+
+
+def _find_column_gutter(
+    words: list[dict], page_x0: float, page_x1: float
+) -> float | None:
+    """Find the x-midpoint of the widest word-free vertical band near mid-page.
+
+    Args:
+        words: Words from pdfplumber's extract_words(), each with x0/x1 keys.
+        page_x0: Left edge of the region being searched.
+        page_x1: Right edge of the region being searched.
+
+    Returns:
+        The gutter's x-midpoint if a wide-enough gap with enough words on both
+        sides is found within the target range, else None.
+    """
+    if not words:
+        return None
+
+    page_width = page_x1 - page_x0
+    lo = page_x0 + _COLUMN_GUTTER_X_FRAC_RANGE[0] * page_width
+    hi = page_x0 + _COLUMN_GUTTER_X_FRAC_RANGE[1] * page_width
+
+    intervals = sorted((w["x0"], w["x1"]) for w in words)
+    merged: list[list[float]] = []
+    for x0, x1 in intervals:
+        if merged and x0 <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], x1)
+        else:
+            merged.append([x0, x1])
+
+    best_gap = None
+    best_width = 0.0
+    for (_, x1a), (x0b, _) in zip(merged, merged[1:]):
+        # Overlap with [lo, hi], not full containment — an uneven-width column
+        # layout can have its true gutter start before lo or end after hi, and
+        # requiring full containment would silently prefer a narrower, spurious
+        # gap (e.g. wide inter-word spacing in a justified line) that happens to
+        # fit entirely inside the window instead.
+        if x0b <= lo or x1a >= hi:
+            continue
+        width = x0b - x1a
+        if width > best_width:
+            best_width, best_gap = width, (x1a, x0b)
+
+    if not best_gap or best_width < _COLUMN_GUTTER_MIN_WIDTH:
+        return None
+
+    gutter_x = (best_gap[0] + best_gap[1]) / 2
+    left_n = sum(1 for w in words if w["x1"] <= gutter_x)
+    right_n = sum(1 for w in words if w["x0"] >= gutter_x)
+    if left_n < _COLUMN_MIN_WORDS_PER_SIDE or right_n < _COLUMN_MIN_WORDS_PER_SIDE:
+        return None
+
+    return gutter_x
+
+
+def _extract_prose(region: "pdfplumber.page.Page", company_name: str) -> str | None:
+    """Extract prose text from a page region, splitting genuine two-column layouts.
+
+    Only attempted for _TWO_COLUMN_COMPANIES — see the note above that constant
+    for why this isn't applied generically. Even within those companies, a gutter
+    is only trusted when neither side reads as numeric-table content (Goldman
+    page 153): a wide financial table beside a paragraph produces the same
+    geometric signal as two prose columns, but splitting it can cut through the
+    table itself rather than between two independent columns.
+
+    Args:
+        region: A pdfplumber Page or FilteredPage to extract prose from.
+        company_name: Used to gate the two-column path to known-affected filings.
+
+    Returns:
+        Extracted text, or None if the region has none.
+    """
+    if company_name not in _TWO_COLUMN_COMPANIES:
+        return region.extract_text()
+
+    words = region.extract_words()
+    x0, top, x1, bottom = region.bbox
+    gutter_x = _find_column_gutter(words, x0, x1)
+    if gutter_x is None:
+        return region.extract_text()
+
+    left_words = [w for w in words if w["x1"] <= gutter_x]
+    right_words = [w for w in words if w["x0"] >= gutter_x]
+    max_numeric_frac = max(
+        sum(1 for w in left_words if _is_numeric_word(w["text"])) / len(left_words),
+        sum(1 for w in right_words if _is_numeric_word(w["text"])) / len(right_words),
+    )
+    if max_numeric_frac >= _COLUMN_MAX_NUMERIC_FRAC:
+        return region.extract_text()
+
+    # y_tolerance=1 for the same reason as the anchor band and ruled-table
+    # extraction elsewhere in this file: the pdfplumber default (3) merges
+    # nearby text runs and interleaves them character-by-character, and a
+    # column of text is exactly as susceptible to that as those cases are.
+    left_text = region.crop((x0, top, gutter_x, bottom)).extract_text(
+        y_tolerance=_ANCHOR_Y_TOLERANCE
+    )
+    right_text = region.crop((gutter_x, top, x1, bottom)).extract_text(
+        y_tolerance=_ANCHOR_Y_TOLERANCE
+    )
+    parts = [t for t in (left_text, right_text) if t and t.strip()]
+    return "\n".join(parts) if parts else region.extract_text()
+
+
 # A cell counts as "long text" (prose-like) at this length and word count — short
 # but wordy row labels ("Cash and due from banks") shouldn't qualify.
 _PROSE_CELL_MIN_LEN = 50
@@ -486,9 +660,9 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
                             return False
                     return True
 
-                text = page.filter(outside_claimed).extract_text()
+                text = _extract_prose(page.filter(outside_claimed), company_name)
             else:
-                text = page.extract_text()
+                text = _extract_prose(page, company_name)
 
             if text and len(text.strip()) > 100:
                 documents.append(Document(

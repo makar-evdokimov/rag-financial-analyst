@@ -11,6 +11,7 @@ Currently upgrading from **v1** (basic RAG, Streamlit demo) to **v2**:
 - ✅ Dual LLM backend (Anthropic SDK `api` or `claude -p` subprocess `cli`)
 - ✅ Hybrid retrieval (BM25 + FAISS, weighted RRF)
 - ✅ Small-to-big retrieval (rank fragments, return full parent table)
+- ✅ Two-column layout fix (JPMorgan/Goldman prose de-splicing, Known Issue #11)
 - ⏸️ Fine-tuned financial embeddings (GPL-style, MNR loss, separate training companies) ← PAUSED,
   see build step 8 / Known Issues #7-10. Ingestion audit found 3 real table-extraction bugs
   (now fixed) + 1 false alarm; blocked on re-ingesting all 12 companies + a fresh eval run
@@ -297,6 +298,7 @@ and chunks contain 2 of them, recall = 0.67.
 | **v4_hybrid_api** | ✅ **0.8648** | ✅ **0.6237** | ✅ 0.3882 | ✅ **0.5107** | ✅✅ api judge **and** api answerer — the only fully clean run |
 | **v5_hybrid_s2b** | ✅ **0.8694** | ✅ **0.7022** | ✅ **0.4180** | ✅ **0.5201** | ✅✅ api, k=8, hybrid, **small-to-big retrieval** |
 | v6_ingestion_fixed | 0.8625 | 0.7012 | 0.4111 | 0.5196 | same config as v5, **corpus rebuilt** with Known Issues #7-9 fixed (all 12 companies re-ingested) |
+| v7_two_column_fix | 0.9046 ⚠️ 46/48 | 0.6685 | 0.3860 | 0.5009 | same config as v6, **JPMorgan + Goldman re-ingested** with Known Issue #11 fixed (two-column de-splicing) |
 
 **`v4_dense` → `v4_hybrid` is the trustworthy experiment — for the context metrics only.**
 Same ingestion, same isolated judge, same k=8; only `--mode` differs.
@@ -446,6 +448,71 @@ still-unfixed two-column garbling (Issue #11, 86% of its chunks) caps how much a
 fix alone can move it, and ExxonMobil's weakness was never diagnosed as an ingestion bug in the
 first place (its two-column check came back clean) — it looks more like the dense-embedding
 vocabulary gap that fine-tuning (step 8, still paused) was scoped to address.
+
+#### Two-column fix — `v6_ingestion_fixed` → `v7_two_column_fix`
+
+Same config as v6 (api backend, k=8, hybrid, small-to-big retrieval) — only JPMorgan and Goldman
+were re-ingested, with Known Issue #11 (two-column prose de-splicing) fixed. Goldman isn't an eval
+company, so every point of movement in this comparison is attributable to JPMorgan's re-ingestion.
+
+| | faithfulness | answer_relevancy | context_precision | context_recall |
+|---|---|---|---|---|
+| v6_ingestion_fixed | 0.8625 (47/48) | 0.7012 | 0.4111 | 0.5196 |
+| **v7_two_column_fix** | 0.9046 (46/48) | 0.6685 | 0.3860 | 0.5009 |
+| Δ (aggregate) | not comparable — different denominator | −0.0327 | −0.0251 | −0.0187 |
+
+The aggregate looks like a wash or a mild regression. It is neither — it is two opposite, large
+effects on JPMorgan alone diluted across 48 questions (JPMorgan is 8/48 ≈ 17% of the benchmark).
+The per-company breakdown:
+
+| | v6 | v7 | Δ |
+|---|---|---|---|
+| JPMorgan faithfulness | 0.8088 (8/8) | 0.8522 (7/8) | not directly comparable |
+| JPMorgan answer_relevancy | 0.3541 | 0.6053 | **+0.2512** |
+| JPMorgan context_precision | 0.2887 | 0.1490 | **−0.1397** |
+| JPMorgan context_recall | 0.3059 | 0.1821 | **−0.1238** |
+
+**The fix delivered exactly what it was built for, on the metrics that read the answer.** Several
+JPMorgan questions went from a 0.0 answer_relevancy — RAGAS's score for an answer it judges
+off-topic, which for `jpmorgan_chase_002`/`003`/`004` meant an answer visibly built from spliced,
+incoherent context — to 0.94-0.99 once the source text was coherent. This is the qualitative
+failure mode Issue #11 documented (a Haiku reading two interleaved sentences producing a garbled
+or hedging answer), now gone.
+
+**But context_precision and context_recall — the metrics that cannot see the answer, computed
+from question + contexts + ground_truth alone — got worse for JPMorgan, not better.** This was
+checked against judge noise before being treated as a real effect: companies whose ingestion was
+completely untouched by this fix (Walmart, Amazon) show context_recall *identical* between v6 and
+v7 (0.5979 and 0.6354 respectively, unchanged to four decimal places), and Apple/Meta/ExxonMobil's
+untouched-company recall moved by only ±0.03-0.04 — establishing this specific metric's noise
+floor as near zero on this 48-pair harness. JPMorgan's −0.1238 recall move is roughly 4x that
+floor. context_precision has a documented noisier history (the ExxonMobil judge-flip case in the
+v6 writeup above swung ±0.08 with byte-identical retrieved text), so JPMorgan's −0.1397 there is
+closer to, but still larger than, that precedent.
+
+**Mechanism, confirmed by inspecting retrieved contexts directly (`jpmorgan_chase_001`, recall
+0.333 → 0.0):** page 49 of JPMorgan's 10-K has a table ("Selected income statement data": exact
+`Noninterest revenue $87,004`, `Net interest income 95,443`, `Total net revenue 182,447`) sitting
+beside a "Firmwide overview" narrative paragraph (`"Total net revenue was $182.4 billion..."`) in
+two columns. Under the pre-fix splice, both landed in **one** chunk — the interleaving garbled the
+prose but left the numbers, which sit on their own lines, intact — so that single chunk carried
+both the precise figures and enough narrative language to rank in the top-8 by both legs of hybrid
+retrieval. Issue #11's fix correctly separates this into two clean chunks. But retrieval now has
+to choose between them, and for this query the narrative chunk (closer to the query's own phrasing)
+outranks the table chunk — the table carrying the NII/noninterest breakdown the ground truth
+needs drops out of the top-8 entirely. Splitting one lucky, answer-complete chunk into two
+answer-partial chunks is a chunk-boundary effect in the same family as the "content per chunk" H2
+finding that originally motivated small-to-big retrieval (see `v2_tables_v3` vs `v4_hybrid` above)
+— except here the *fix* is what shrank the chunk, not the original table splitter.
+
+**Bottom line: do not read `v7_two_column_fix` as an unqualified win or an unqualified regression.**
+The fix is doing its documented job — corpus-wide validation (zero changed pages on the 10
+non-two-column companies) and the qualitative answer-quality jump both hold — but it surfaced a
+new, genuine retrieval-ranking side effect specific to JPMorgan that partially offsets the gain on
+the two metrics this project treats as the trustworthy signal for retrieval quality. Candidate
+follow-ups, not yet attempted: check whether this is a k=8 ceiling effect (does the table chunk
+reappear at k=10-12?), or whether small-to-big's parent-expansion should apply to split prose
+columns the same way it already does to split table fragments.
 
 #### The contaminated runs, and what they did and did not distort
 
@@ -745,7 +812,7 @@ an ingestion defect. No code change needed. Lesson for next time: verify a diagn
 actual anchor-band/pipeline output before trusting a proxy metric, the way the other three issues
 were confirmed.
 
-**11. Two-column page layout garbles prose text into nonsense — JPMorgan and Goldman only, ❌ NOT STARTED**
+**11. Two-column page layout garbles prose text into nonsense — JPMorgan and Goldman only, ✅ FIXED (2026-07-17)**
 `extract_text_from_pdf()` calls plain `page.extract_text()` / `page.filter(...).extract_text()`
 with no column awareness. JPMorgan and Goldman's body text is genuinely two-column; pdfplumber's
 default line reconstruction clusters words by y-coordinate only and sorts left-to-right within
@@ -765,11 +832,92 @@ chunks and 98% of Goldman's. Dense retrieval is hit hardest (a spliced sentence 
 semantic noise); BM25 is comparatively less affected since it doesn't care about word order, only
 term presence.
 
-**Not started.** A real fix needs genuine column-boundary detection (find the gutter — the
-largest vertical band with no word bounding boxes — then crop and extract each column separately
-and concatenate) before falling back to plain `extract_text()` for genuinely single-column pages.
-Deferred in favor of Issues #7-10 (table-extraction bugs affecting all 12 companies); this one is
-scoped to JPMorgan and Goldman specifically.
+**Fix** (`rag/ingest.py`: `_find_column_gutter()` + `_extract_prose()`): find the gutter — the
+widest word-free vertical band within the middle 30–70% of the page width, requiring ≥10pt width
+and ≥15 words on each side — then crop and extract each column separately and concatenate
+left-then-right, instead of one `extract_text()` call over the whole page.
+
+**Deliberately gated by a company allowlist (`_TWO_COLUMN_COMPANIES = {"JPMorgan Chase", "Goldman
+Sachs"}`), not applied generically.** The same gutter-detection geometry fires on all 12 companies
+— not just these two — but for the other 10 it's almost never a second prose column: it's an
+exhibit index (Meta page 132, Netflix pages 73–74), a signature block (Walmart page 87), a
+benefit-plan table of contents (Walmart page 141), or a wide financial statement `find_tables()`
+missed (ExxonMobil, JNJ — right-side numeric fraction 0.76–1.00). Splitting any of those at the
+gutter separates a row's label from its own figure or reference — the same corruption class as
+Known Issue #5 — rather than recovering two independent columns. JPMorgan's and Goldman's own
+exhibit indices and signature pages were checked directly and don't have this shape: each
+record (one exhibit, one signature block) sits entirely within one column, as an overflow
+continuation of a single list, so splitting is safe there specifically.
+
+**Even within the two allowed companies, a numeric-density guard applies**
+(`_COLUMN_MAX_NUMERIC_FRAC = 0.25`): if either resulting column is ≥25% numeric-formatted tokens
+(thousands separator, decimal, `$`, `%`, or parenthesized negative — deliberately not counting a
+bare integer like a stray year, so ordinary prose isn't penalized for mentioning "2025"), the
+split is rejected and plain `extract_text()` is used. This exists because a wide financial table
+sitting *beside* a paragraph (rather than one prose column beside another) produces the identical
+geometric signal. Confirmed necessary on Goldman page 153 during development: an early version of
+the gutter search had a window-containment bug (see below) that picked the wrong candidate gap
+there and cut through an actual fair-value table, producing mid-word fragments ("ied in the",
+"resents the" — the tails of "carried in the", "represents the"). Fixing that bug resolved page
+153 cleanly on its own, but the numeric guard is kept as a second, independent line of defense
+for whichever case like it wasn't caught during development.
+
+**Independent code review caught two real bugs before this shipped:** (1) the gutter search
+originally required a candidate gap to be *fully contained* in the [30%, 70%] search window
+rather than merely overlapping it — for an unevenly-split page this can silently discard the true
+gutter in favor of a narrower, spurious gap (e.g. wide inter-word spacing in a justified line)
+that happens to fit entirely inside the window; fixed to an overlap test. (2) the crop-based
+`extract_text()` calls didn't pass `y_tolerance=1`, inconsistent with every other close-text
+extraction in this file (the anchor band, `_extract_ruled_table`) — left at the pdfplumber default
+(3) it risks the same character-interleaving bug those fixes exist to prevent, just within a
+column instead of across the whole page. Both fixed; see `_extract_prose()`.
+
+**Validated corpus-wide before shipping:** a full page-by-page diff against the pre-fix baseline
+found **zero** changed pages on all 10 non-two-column companies (Apple, Amazon, Meta, ExxonMobil,
+Walmart, Netflix, Johnson & Johnson, NVIDIA, plus Microsoft/Chevron by the allowlist gate alone,
+not independently re-diffed given Known Issue #12's ~26-minute open time) — the allowlist gate has
+zero blast radius outside JPMorgan and Goldman. Within those two, 157 of JPMorgan's 593 text/table
+documents and 235 of Goldman's 814 changed, matching the expected coverage (86%/98% of chunks are
+prose per the original diagnosis).
+
+A specific false-positive candidate raised on review — whether excluding a `find_tables()` region
+from the page before searching for a gutter could leave a hole-shaped gap that produces a spurious
+split unrelated to genuine columns — was checked directly rather than left theoretical: JPMorgan
+page 145 and Goldman page 6 both have ~20 excluded table regions (the highest in the corpus) and
+both were inspected in full. Goldman page 6 is clean in both the old and new code. JPMorgan page
+145 does show fragmented text ("s ors or", "sure (for", "mining", "posure,", "arty,") — but the
+identical fragments, in the identical form, are already present in the **currently-committed**
+code before this fix (confirmed by running the pre-fix version directly), so this is a pre-existing,
+unrelated defect, not something this fix introduced. See Known Issue #13.
+
+🚨 **JPMorgan is an eval company; Goldman is not.** `data/indexes/JPMorgan Chase.pkl` and
+`Goldman Sachs.pkl` were both regenerated with this fix; every eval run from now on reflects the
+new JPMorgan corpus. `v7_two_column_fix` is the first run against it — see the eval history
+section ("Two-column fix" writeup) for the actual result: answer-facing metrics improved sharply
+(answer_relevancy +0.2512 on JPMorgan) confirming the qualitative fix, but context_precision and
+context_recall — the retrieval-only metrics — both got *worse* for JPMorgan (−0.1397 / −0.1238),
+traced to a genuine chunk-boundary side effect (splitting a page that used to accidentally pack
+both a figures table and a narrative summary into one lucky chunk now makes retrieval choose one).
+Not judge noise — confirmed against untouched-company controls in the same run. Not yet resolved;
+candidate follow-ups (raising k, extending small-to-big to split prose columns) are listed there.
+
+**13. `find_tables()` misclassifies bulleted list items as tables on some pages, fragmenting the
+surrounding prose — ❌ NOT STARTED, found while validating Issue #11's fix**
+Confirmed on JPMorgan page 145 (a "Country risk management" bulleted list spanning two columns):
+`find_tables()` returns 17 objects on this page, and several bullet points get individually
+claimed and excluded from the prose pass, leaving short trailing/leading word fragments behind
+("s ors or", "es which", "sure (for", "mining", "posure,", "arty," — tails and heads of words like
+"creditors", "entities", "exposure", "determining", "counterparty" whose surrounding characters
+were claimed as table content). This is independent of Known Issue #11 and pre-dates it: the same
+fragments appear identically in the pre-Issue-#11 code, just interleaved into one single garbled
+line instead of grouped into two more-readable columns. Not confirmed as systemic — Goldman's
+closest analog (page 6, also ~20 claimed regions from a bulleted list) shows no fragmentation at
+all in either the old or new code, so whatever triggers this on JPMorgan page 145 specifically
+(likely some detail of that page's bullet/rule geometry causing `find_tables()` to slice mid-word)
+hasn't been isolated. **Not started** — found opportunistically while validating a different fix;
+scope and corpus-wide prevalence unknown. If pursued, start by checking whether
+`_looks_like_prose()` (Issue #8's gate) should also catch this shape of `find_tables()` output, or
+whether the claimed-bbox itself is misaligned to the actual character boundaries on this page.
 
 **12. Microsoft and Chevron PDFs are ~26 minutes slow to open via `pdfplumber` — not a hang, no fix needed**
 Isolated to the exact call: `pdfminer.six`'s `PDFParser(f)` is instant, the next line
