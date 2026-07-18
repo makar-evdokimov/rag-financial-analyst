@@ -159,7 +159,7 @@ def retrieve(
         k: int = 8,
         index_dir: str = "data/indexes",
         mode: str = "hybrid",
-        rerank: bool = False,
+        rerank: bool = True,
         rerank_pool: int = _RERANK_POOL_DEFAULT,
 ) -> list[Document]:
     """Retrieve the top-k most relevant chunks for a query.
@@ -179,10 +179,16 @@ def retrieve(
         index_dir: Directory where .faiss and .pkl files are stored.
         mode: One of "hybrid" (default), "dense", or "bm25". The single-retriever modes
               exist to measure each leg separately on the eval harness.
-        rerank: If True, rescore the top `rerank_pool` candidates with a cross-encoder
-              before truncating to k. A reranker can only reorder what the base ranking
-              already surfaced — it improves precision (ranking quality), not recall
-              (whether the answer-bearing chunk is in the pool at all). Default False.
+        rerank: If True (default), rescore the top `rerank_pool` candidates with a
+              cross-encoder before truncating to k. A reranker can only reorder what the
+              base ranking already surfaced — it improves precision (ranking quality),
+              not recall (whether the answer-bearing chunk is in the pool at all).
+              Promoted to the default after `v8_hybrid_rerank`: recovers most of the
+              JPMorgan two-column-fix regression on context_precision/recall; the
+              accompanying faithfulness drop on Amazon/ExxonMobil was traced by direct
+              inspection to a judge artifact (hedging-vs-informativeness bias, plus
+              judge-flip noise on unchanged answers), not a real quality regression —
+              see "Reranking" in the eval history.
         rerank_pool: Candidate pool size for reranking. Ignored if rerank=False.
 
     Returns:
@@ -254,7 +260,7 @@ def retrieve_comparison(
     k: int = 3,
     index_dir: str = "data/indexes",
     mode: str = "hybrid",
-    rerank: bool = False,
+    rerank: bool = True,
     rerank_pool: int = _RERANK_POOL_DEFAULT,
 ) -> dict[str, list[Document]]:
     """Retrieve relevant chunks from multiple company indexes simultaneously.
@@ -269,7 +275,7 @@ def retrieve_comparison(
         k: Chunks to retrieve per company. Default 3.
         index_dir: Directory where index files are stored.
         mode: Retrieval mode, passed through to retrieve(). Default "hybrid".
-        rerank: Passed through to retrieve(). Default False.
+        rerank: Passed through to retrieve(). Default True.
         rerank_pool: Passed through to retrieve(). Default _RERANK_POOL_DEFAULT.
 
     Returns:

@@ -315,7 +315,7 @@ def run_rag_pipeline(
     model,
     answer_fn: Callable[[str, list], str],
     mode: str = "hybrid",
-    rerank: bool = False,
+    rerank: bool = True,
     rerank_pool: int = _RERANK_POOL_DEFAULT,
 ) -> list[dict]:
     """Run each QA pair through retrieve + answer_fn.
@@ -330,7 +330,7 @@ def run_rag_pipeline(
         mode: Retrieval mode — "hybrid", "dense", or "bm25". Holding the ingestion and
               the backend fixed and varying only this isolates the retriever's effect.
         rerank: Passed through to retrieve() — cross-encoder rerank of the top
-                rerank_pool candidates before truncating to k=8.
+                rerank_pool candidates before truncating to k=8. Default True.
         rerank_pool: Passed through to retrieve(). Ignored if rerank=False.
 
     Returns:
@@ -455,7 +455,7 @@ def run_eval(
     answer_backend: str = "api",
     judge_backend: str = "api",
     mode: str = "hybrid",
-    rerank: bool = False,
+    rerank: bool = True,
     rerank_pool: int = _RERANK_POOL_DEFAULT,
 ) -> None:
     """Run the full eval pipeline and write results to eval/results/.
@@ -474,7 +474,7 @@ def run_eval(
         judge_backend: 'api' or 'cli' — how the RAGAS Sonnet judge is called.
         mode: Retrieval mode — 'hybrid' (default), 'dense', or 'bm25'.
         rerank: Cross-encoder rerank of the top rerank_pool hybrid candidates before
-                truncating to k=8. Default False.
+                truncating to k=8. Default True.
         rerank_pool: Candidate pool size for reranking. Ignored if rerank=False.
     """
     pairs = load_qa_pairs(QA_PAIRS_PATH)
@@ -616,14 +616,16 @@ if __name__ == "__main__":
              "run a single leg, for measuring each separately",
     )
     parser.add_argument(
-        "--rerank", action="store_true",
-        help="Cross-encoder rerank of the top --rerank-pool candidates before truncating "
-             "to k=8. Improves ranking (context_precision), not coverage (context_recall) "
-             "— see the pool-size sweep in rag/retriever.py's _RERANK_POOL_DEFAULT comment.",
+        "--no-rerank", dest="rerank", action="store_false",
+        help="Disable cross-encoder reranking (default: enabled). Reranking rescores the "
+             "top --rerank-pool candidates before truncating to k=8 — improves ranking "
+             "(context_precision), not coverage (context_recall). See the pool-size sweep "
+             "in rag/retriever.py's _RERANK_POOL_DEFAULT comment.",
     )
+    parser.set_defaults(rerank=True)
     parser.add_argument(
         "--rerank-pool", type=int, default=_RERANK_POOL_DEFAULT,
-        help=f"Candidate pool size for --rerank. Default {_RERANK_POOL_DEFAULT} — the knee "
+        help=f"Candidate pool size for reranking. Default {_RERANK_POOL_DEFAULT} — the knee "
              "of the recall plateau on the JPMorgan sweep; going all the way to the full "
              "corpus scored the same as N~300 for far more cross-encoder calls.",
     )

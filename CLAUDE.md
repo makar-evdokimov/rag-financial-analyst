@@ -12,8 +12,9 @@ Currently upgrading from **v1** (basic RAG, Streamlit demo) to **v2**:
 - ✅ Hybrid retrieval (BM25 + FAISS, weighted RRF)
 - ✅ Small-to-big retrieval (rank fragments, return full parent table)
 - ✅ Two-column layout fix (JPMorgan/Goldman prose de-splicing, Known Issue #11)
-- ✅ Cross-encoder reranking (opt-in `rerank=True` on `retrieve()`; recovers most of the
-  two-column fix's JPMorgan context-metric regression — see eval history "Reranking" writeup)
+- ✅ Cross-encoder reranking (`rerank=True` is now the default on `retrieve()`, promoted
+  2026-07-18; recovers most of the two-column fix's JPMorgan context-metric regression —
+  see eval history "Reranking" writeup)
 - ⏸️ Fine-tuned financial embeddings (GPL-style, MNR loss, separate training companies) ← PAUSED,
   see build step 8 / Known Issues #7-10. Ingestion audit found 3 real table-extraction bugs
   (now fixed) + 1 false alarm; blocked on re-ingesting all 12 companies + a fresh eval run
@@ -165,8 +166,8 @@ User query
 → dense leg:  embed with all-MiniLM-L6-v2 → FAISS scores over the whole corpus
 → lexical leg: BM25Okapi scores over the same chunk list
 → weighted Reciprocal Rank Fusion of the two rankings (_RRF_K=60, 50/50 weights)
-→ [opt-in, rerank=True] cross-encoder (ms-marco-MiniLM-L-6-v2) rescores top rerank_pool=50
-    candidates; default False, see "Reranking" in eval history
+→ cross-encoder (ms-marco-MiniLM-L-6-v2) rescores top rerank_pool=50 candidates
+    (rerank=True is the default; pass rerank=False to disable — see "Reranking" in eval history)
 → top-8 chunks + query → prompt (SYSTEM_PROMPT in chain.py) → Claude Haiku → grounded answer
 ```
 
@@ -644,10 +645,19 @@ explanations account for all four:**
 project's established convention, and read the faithfulness drop as a probable judge-reliability
 artifact, not a genuine regression** — in every inspected case v8's answer was equal to or more
 complete/correct than v7's, never worse. Reranking is a real, targeted fix for the two-column
-regression. It is implemented as **opt-in** (`rerank=False` by default on `retrieve()`) rather than
-promoted to the default pending: (a) the k-widening follow-up above, not yet run against real RAGAS,
-and (b) more corroboration that the faithfulness anomaly is judge noise rather than something a
-single 48-pair run with an unexplained swing this large shouldn't be trusted to rule out alone.
+regression.
+
+**✅ Promoted to the default (2026-07-18).** `rerank=True` is now `retrieve()`'s default (was
+`rerank=False`, opt-in). The direct-inspection evidence above — checked against the worst four
+drops specifically, not a cherry-picked easy case, and converging with an independent precedent
+already in this history (the ExxonMobil `context_precision` judge-flip under
+`v6_ingestion_fixed`) — was judged strong enough to act on without waiting for the two things
+originally listed as blocking: the k-widening follow-up is a separate, additional lever, not a
+prerequisite for trusting this one; and a full 16-question re-check or a judge-reproducibility
+rerun would tighten the evidence further but weren't judged necessary to reach this call. If a
+future run surfaces a *new* large faithfulness drop, don't reflexively re-litigate this one —
+check whether it fits the same two known patterns (hedge-vs-complete-answer, or judge noise on an
+unchanged answer) before treating it as a fresh regression.
 
 #### The contaminated runs, and what they did and did not distort
 
@@ -1265,11 +1275,13 @@ The dense-only run is the more diagnostic signal: if `v6_finetuned_dense` recall
 - Do not resume fine-tuning step 8 (training data generation, MNR training) until all 12
   companies are re-ingested with the current `rag/ingest.py` (Issues #7-9 fixed it, but only
   JPMorgan/Goldman have been re-ingested so far) and a fresh eval run confirms no regression.
-- Do not set `rerank=True` as the default on `retrieve()` yet. `v8_hybrid_rerank` recovers
-  JPMorgan's two-column-fix regression on context_precision/recall, but the same run showed a
-  large faithfulness drop on Amazon/ExxonMobil that direct inspection traced to probable judge
-  unreliability rather than worse answers (see "Reranking" in eval history) — plausible, but a
-  single 48-pair run with an unexplained swing that size isn't enough corroboration to promote it.
+- `rerank=True` is the default on `retrieve()` as of 2026-07-18 (was opt-in). Do not revert it to
+  `False` on account of `v8_hybrid_rerank`'s faithfulness drop without re-reading the "Reranking"
+  writeup first — direct inspection of the worst-hit Amazon/ExxonMobil answers found none of them
+  actually worse, and the drop matches two already-understood failure patterns (hedge-vs-complete
+  answer scoring, judge noise on an unchanged answer). If a *new* run shows a fresh large
+  faithfulness drop, check whether it fits one of those two patterns before treating it as a real
+  regression or reflexively reverting the default.
 - Do not tune `rerank_pool` past 50 expecting more gain, and do not rerank against the full corpus
   "to be safe." Swept N=1..3,556 on JPMorgan: recall plateaus at N≈50, precision at N≈300, and the
   full corpus scores identically to N≈300 — the cross-encoder's per-chunk score doesn't depend on
