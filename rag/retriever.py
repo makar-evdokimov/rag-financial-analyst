@@ -3,7 +3,7 @@ import numpy as np
 import faiss
 import pickle
 from rank_bm25 import BM25Okapi
-from sentence_transformers import SentenceTransformer
+from sentence_transformers import CrossEncoder, SentenceTransformer
 from langchain_core.documents import Document
 from rag.ingest import load_index, load_embedding_model
 
@@ -12,6 +12,19 @@ from rag.ingest import load_index, load_embedding_model
 # live in different directories during testing.
 # Value: (faiss.Index, list[Document], BM25Okapi)
 _index_cache: dict[tuple[str, str], tuple] = {}
+
+# Cross-encoder reranker, loaded once per process. Same model already vendored for the
+# GPL training-pair filter (finetuning/generate_training_pairs.py) — no new dependency.
+_CROSS_ENCODER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+_cross_encoder_cache: CrossEncoder | None = None
+
+# Candidate pool size for reranking. Swept N=1..3556 on the JPMorgan eval slice (the
+# company the two-column fix regressed on): recall (top-8 figure coverage) plateaus at
+# N~50, precision (rank-weighted AP@8) plateaus at N~300, and going all the way to the
+# full corpus scores identically to N~300 for far more cross-encoder calls. 50 sits right
+# at the recall knee and captures nearly all of the precision gain too — do not raise this
+# without re-checking that sweep; it does not buy more on this proxy.
+_RERANK_POOL_DEFAULT = 50
 
 RETRIEVAL_MODES = ("dense", "bm25", "hybrid")
 
@@ -71,6 +84,49 @@ def _rank_order(scores: np.ndarray) -> np.ndarray:
     return np.argsort(-scores, kind="stable")
 
 
+def _load_cross_encoder() -> CrossEncoder:
+    """Load and cache the cross-encoder reranker, once per process.
+
+    Returns:
+        Shared CrossEncoder instance.
+    """
+    global _cross_encoder_cache
+    if _cross_encoder_cache is None:
+        _cross_encoder_cache = CrossEncoder(_CROSS_ENCODER_MODEL)
+    return _cross_encoder_cache
+
+
+def _rerank_order(
+        query: str,
+        order: np.ndarray,
+        chunks: list[Document],
+        pool_size: int,
+) -> np.ndarray:
+    """Rerank the top `pool_size` candidates of a ranking with a cross-encoder.
+
+    Only the leading slice is rescored — the cross-encoder judges pairwise relevance,
+    not coverage, so it can reorder what's already in the pool but never pull in a
+    chunk the base ranking missed entirely. Candidates beyond `pool_size` are kept in
+    their original relative order and appended, so the caller still has a full-length
+    ranking to fall back on if small-to-big parent-dedup needs to look past the pool.
+
+    Args:
+        query: User's natural language question.
+        order: Base ranking (e.g. from hybrid RRF), best first.
+        chunks: Full chunk list the ranking indexes into.
+        pool_size: Number of top candidates to rescore.
+
+    Returns:
+        Array of document indices, best first.
+    """
+    cross_encoder = _load_cross_encoder()
+    pool = order[:pool_size]
+    pairs = [(query, chunks[int(i)].page_content) for i in pool]
+    ce_scores = cross_encoder.predict(pairs)
+    reranked_pool = pool[np.argsort(-ce_scores, kind="stable")]
+    return np.concatenate([reranked_pool, order[pool_size:]])
+
+
 def _dense_scores(query: str, model: SentenceTransformer, index: faiss.Index) -> np.ndarray:
     """Score every chunk against the query by cosine similarity.
 
@@ -103,6 +159,8 @@ def retrieve(
         k: int = 8,
         index_dir: str = "data/indexes",
         mode: str = "hybrid",
+        rerank: bool = False,
+        rerank_pool: int = _RERANK_POOL_DEFAULT,
 ) -> list[Document]:
     """Retrieve the top-k most relevant chunks for a query.
 
@@ -121,6 +179,11 @@ def retrieve(
         index_dir: Directory where .faiss and .pkl files are stored.
         mode: One of "hybrid" (default), "dense", or "bm25". The single-retriever modes
               exist to measure each leg separately on the eval harness.
+        rerank: If True, rescore the top `rerank_pool` candidates with a cross-encoder
+              before truncating to k. A reranker can only reorder what the base ranking
+              already surfaced — it improves precision (ranking quality), not recall
+              (whether the answer-bearing chunk is in the pool at all). Default False.
+        rerank_pool: Candidate pool size for reranking. Ignored if rerank=False.
 
     Returns:
         List of up to k Documents, ordered by relevance (best first). Each is a copy;
@@ -148,10 +211,14 @@ def retrieve(
             for rank, idx in enumerate(order, start=1):
                 scores[idx] += weight / (_RRF_K + rank)
 
+    order = _rank_order(scores)
+    if rerank:
+        order = _rerank_order(query, order, chunks, rerank_pool)
+
     seen_parents: set[int] = set()
     results: list[Document] = []
 
-    for idx in _rank_order(scores):
+    for idx in order:
         if len(results) == k:
             break
         doc = chunks[int(idx)]
@@ -187,6 +254,8 @@ def retrieve_comparison(
     k: int = 3,
     index_dir: str = "data/indexes",
     mode: str = "hybrid",
+    rerank: bool = False,
+    rerank_pool: int = _RERANK_POOL_DEFAULT,
 ) -> dict[str, list[Document]]:
     """Retrieve relevant chunks from multiple company indexes simultaneously.
 
@@ -200,6 +269,8 @@ def retrieve_comparison(
         k: Chunks to retrieve per company. Default 3.
         index_dir: Directory where index files are stored.
         mode: Retrieval mode, passed through to retrieve(). Default "hybrid".
+        rerank: Passed through to retrieve(). Default False.
+        rerank_pool: Passed through to retrieve(). Default _RERANK_POOL_DEFAULT.
 
     Returns:
         Dict mapping company name to its list of retrieved Documents.
@@ -216,6 +287,8 @@ def retrieve_comparison(
             k=k,
             index_dir=index_dir,
             mode=mode,
+            rerank=rerank,
+            rerank_pool=rerank_pool,
         )
 
     return results

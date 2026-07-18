@@ -12,6 +12,8 @@ Currently upgrading from **v1** (basic RAG, Streamlit demo) to **v2**:
 - ✅ Hybrid retrieval (BM25 + FAISS, weighted RRF)
 - ✅ Small-to-big retrieval (rank fragments, return full parent table)
 - ✅ Two-column layout fix (JPMorgan/Goldman prose de-splicing, Known Issue #11)
+- ✅ Cross-encoder reranking (opt-in `rerank=True` on `retrieve()`; recovers most of the
+  two-column fix's JPMorgan context-metric regression — see eval history "Reranking" writeup)
 - ⏸️ Fine-tuned financial embeddings (GPL-style, MNR loss, separate training companies) ← PAUSED,
   see build step 8 / Known Issues #7-10. Ingestion audit found 3 real table-extraction bugs
   (now fixed) + 1 false alarm; blocked on re-ingesting all 12 companies + a fresh eval run
@@ -163,6 +165,8 @@ User query
 → dense leg:  embed with all-MiniLM-L6-v2 → FAISS scores over the whole corpus
 → lexical leg: BM25Okapi scores over the same chunk list
 → weighted Reciprocal Rank Fusion of the two rankings (_RRF_K=60, 50/50 weights)
+→ [opt-in, rerank=True] cross-encoder (ms-marco-MiniLM-L-6-v2) rescores top rerank_pool=50
+    candidates; default False, see "Reranking" in eval history
 → top-8 chunks + query → prompt (SYSTEM_PROMPT in chain.py) → Claude Haiku → grounded answer
 ```
 
@@ -299,6 +303,7 @@ and chunks contain 2 of them, recall = 0.67.
 | **v5_hybrid_s2b** | ✅ **0.8694** | ✅ **0.7022** | ✅ **0.4180** | ✅ **0.5201** | ✅✅ api, k=8, hybrid, **small-to-big retrieval** |
 | v6_ingestion_fixed | 0.8625 | 0.7012 | 0.4111 | 0.5196 | same config as v5, **corpus rebuilt** with Known Issues #7-9 fixed (all 12 companies re-ingested) |
 | v7_two_column_fix | 0.9046 ⚠️ 46/48 | 0.6685 | 0.3860 | 0.5009 | same config as v6, **JPMorgan + Goldman re-ingested** with Known Issue #11 fixed (two-column de-splicing) |
+| v8_hybrid_rerank | 0.8171 ⚠️ 46/48 | 0.6815 | **0.4261** | **0.5814** | same config as v7, **cross-encoder rerank added** (`rerank=True`, pool=50) — see "Reranking" writeup below |
 
 **`v4_dense` → `v4_hybrid` is the trustworthy experiment — for the context metrics only.**
 Same ingestion, same isolated judge, same k=8; only `--mode` differs.
@@ -513,6 +518,84 @@ the two metrics this project treats as the trustworthy signal for retrieval qual
 follow-ups, not yet attempted: check whether this is a k=8 ceiling effect (does the table chunk
 reappear at k=10-12?), or whether small-to-big's parent-expansion should apply to split prose
 columns the same way it already does to split table fragments.
+
+#### Reranking — `v7_two_column_fix` → `v8_hybrid_rerank`
+
+Same config as v7 (api backend, k=8, hybrid, small-to-big) — only `rerank=True, rerank_pool=50`
+added. This is the first of the two follow-ups the two-column-fix writeup left open: does a
+cross-encoder rerank of the hybrid candidates recover the JPMorgan context-metric regression
+Issue #11 introduced (splitting one lucky combined table+narrative chunk into two chunks that now
+compete for the top-8, with the narrative chunk usually winning)?
+
+**Pool size 50 is not a guess.** Swept `rerank_pool` (N) from 1 to JPMorgan's full 3,556-chunk
+index on a proxy (rank-weighted AP@8 as a precision stand-in, ground-truth-figure top-8 coverage
+as a recall stand-in): coverage plateaus at N≈50, AP plateaus at N≈300, and reranking against the
+*entire corpus* (N=3,556) scores identically to N≈300 — there is no larger-N gain to chase, because
+the cross-encoder's score for a given (query, chunk) pair doesn't depend on N; N only gates which
+chunks compete, and once the pool is large enough to contain the model's own global top-8 nothing
+past that point can change the outcome. 50 sits at the recall knee and already captures nearly all
+the precision gain too. Separately, holding rerank_pool=300 fixed and sweeping the final k found a
+much bigger, distinct lever: coverage is flat from k=8 to k=16 then jumps 0.42→0.47 at k=20 and
+→0.58-0.60 by k=50-100 — i.e. many "missing" answer chunks are being ranked outside the top-8/16 by
+the cross-encoder but not permanently lost. **Not yet tested against real RAGAS** — k is not
+currently a CLI flag on `run_eval.py`. Candidate follow-up.
+
+**Aggregate — both context metrics improve, faithfulness drops:**
+
+| | faithfulness | answer_relevancy | context_precision | context_recall |
+|---|---|---|---|---|
+| v7_two_column_fix | 0.9046 (46/48) | 0.6685 | 0.3860 | 0.5009 |
+| **v8_hybrid_rerank** | 0.8171 (46/48) | 0.6815 | **0.4261** | **0.5814** |
+| Δ | **−0.0875** | +0.0130 | +0.0401 | +0.0805 |
+
+**The targeted fix worked.** JPMorgan's context metrics — the ones Issue #11 regressed — recover
+to roughly `v6_ingestion_fixed` (pre-regression) levels:
+
+| JPMorgan Chase | v6 (pre-regression) | v7 (regressed) | v8 (rerank) |
+|---|---|---|---|
+| context_precision | 0.2887 | 0.1490 | 0.2771 |
+| context_recall | 0.3059 | 0.1821 | 0.3077 |
+
+**But the aggregate faithfulness drop is concentrated entirely outside JPMorgan.** Per-company
+faithfulness Δ (v7→v8): Apple +0.0301, Meta +0.0601, Walmart −0.0302, JPMorgan −0.0252 (small, as
+expected), **Amazon −0.2367**, **ExxonMobil −0.3086**. Both of the latter also *improved* sharply on
+context_recall in the same run (Amazon +0.0717, ExxonMobil +0.1917 — its best-ever score on this
+metric). A large recall gain paired with a large faithfulness drop on the same two companies
+warranted checking before accepting either number, the same standard applied to every other
+suspicious per-company swing in this history (see the ExxonMobil judge-flip case under
+`v6_ingestion_fixed` above).
+
+**Direct inspection of the four worst-hit questions (exxonmobil_001, exxonmobil_005, amazon_001,
+amazon_005) found no case where v8's answer was actually worse — two distinct non-regression
+explanations account for all four:**
+
+- **RAGAS's faithfulness metric structurally rewards hedging over informativeness.**
+  `exxonmobil_005`: v7 answers "Leverage Ratio Information: **this information is not available in
+  the filing**" — a hedge with almost no checkable claims, scored 0.692. v8 actually answers it
+  (debt-to-capital ratio 14.0%/13.4%/16.4% across three years, real sourced figures), scored lower
+  (0.5). `exxonmobil_001` is the same shape: v7 gives a flat non-answer ("I cannot give you a
+  complete answer"), scored 1.0; v8 gives the exact ground-truth figures ($334.7B→$323.9B, −3.2%),
+  scored 0.5. A hedging answer has few extractable claims to check, so it trivially scores near-
+  perfect; a detailed correct answer has many claims, and any one phrased slightly differently from
+  the source (a computed percentage, a paraphrased cause) can be flagged "unsupported" even when
+  substantively right. More informative answers have more surface area to be penalized — structural,
+  not a sign the answer is worse.
+- **Plain judge-scoring noise on answers that are substantively unchanged.** `amazon_005`: v7 and
+  v8 report identical figures ($624.9B→$818.0B assets, $286.0B→$411.1B equity, same drivers, same
+  sources) — the only difference is one added attribution detail. Faithfulness: 1.0 → **0.0**.
+  `amazon_001`: same shape, same figures and sources, formatting-only differences
+  (`$716.924 billion` vs `$716,924 million`). Faithfulness: 0.889 → 0.375. Matches the
+  byte-identical-context judge-classification-flip already documented for ExxonMobil's
+  `context_precision` under `v6_ingestion_fixed` — same unreliability, different metric.
+
+**Bottom line: treat `context_precision`/`context_recall` as the trustworthy signal here, per this
+project's established convention, and read the faithfulness drop as a probable judge-reliability
+artifact, not a genuine regression** — in every inspected case v8's answer was equal to or more
+complete/correct than v7's, never worse. Reranking is a real, targeted fix for the two-column
+regression. It is implemented as **opt-in** (`rerank=False` by default on `retrieve()`) rather than
+promoted to the default pending: (a) the k-widening follow-up above, not yet run against real RAGAS,
+and (b) more corroboration that the faithfulness anomaly is judge noise rather than something a
+single 48-pair run with an unexplained swing this large shouldn't be trusted to rule out alone.
 
 #### The contaminated runs, and what they did and did not distort
 
@@ -898,8 +981,12 @@ section ("Two-column fix" writeup) for the actual result: answer-facing metrics 
 context_recall — the retrieval-only metrics — both got *worse* for JPMorgan (−0.1397 / −0.1238),
 traced to a genuine chunk-boundary side effect (splitting a page that used to accidentally pack
 both a figures table and a narrative summary into one lucky chunk now makes retrieval choose one).
-Not judge noise — confirmed against untouched-company controls in the same run. Not yet resolved;
-candidate follow-ups (raising k, extending small-to-big to split prose columns) are listed there.
+Not judge noise — confirmed against untouched-company controls in the same run. **Partially
+resolved by cross-encoder reranking** (`v8_hybrid_rerank`, see "Reranking" writeup in eval history):
+JPMorgan's context_precision/recall recover to roughly pre-regression levels. Remaining follow-up,
+not yet attempted: extending small-to-big's parent-expansion to split prose columns the same way
+it already does split table fragments; a k-widening sweep (k=20-100) was found more promising than
+pool-size tuning on a proxy metric but not yet run against real RAGAS.
 
 **13. `find_tables()` misclassifies bulleted list items as tables on some pages, fragmenting the
 surrounding prose — ❌ NOT STARTED, found while validating Issue #11's fix**
@@ -1083,3 +1170,12 @@ The dense-only run is the more diagnostic signal: if `v6_finetuned_dense` recall
 - Do not resume fine-tuning step 8 (training data generation, MNR training) until all 12
   companies are re-ingested with the current `rag/ingest.py` (Issues #7-9 fixed it, but only
   JPMorgan/Goldman have been re-ingested so far) and a fresh eval run confirms no regression.
+- Do not set `rerank=True` as the default on `retrieve()` yet. `v8_hybrid_rerank` recovers
+  JPMorgan's two-column-fix regression on context_precision/recall, but the same run showed a
+  large faithfulness drop on Amazon/ExxonMobil that direct inspection traced to probable judge
+  unreliability rather than worse answers (see "Reranking" in eval history) — plausible, but a
+  single 48-pair run with an unexplained swing that size isn't enough corroboration to promote it.
+- Do not tune `rerank_pool` past 50 expecting more gain, and do not rerank against the full corpus
+  "to be safe." Swept N=1..3,556 on JPMorgan: recall plateaus at N≈50, precision at N≈300, and the
+  full corpus scores identically to N≈300 — the cross-encoder's per-chunk score doesn't depend on
+  N, so once the pool contains its own global top-8 nothing past that point can change the result.

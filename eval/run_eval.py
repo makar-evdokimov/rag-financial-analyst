@@ -52,7 +52,7 @@ from ragas.metrics import (
 
 from rag.chain import SYSTEM_PROMPT, format_context
 from rag.ingest import load_embedding_model
-from rag.retriever import retrieve, RETRIEVAL_MODES
+from rag.retriever import retrieve, RETRIEVAL_MODES, _RERANK_POOL_DEFAULT
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -315,6 +315,8 @@ def run_rag_pipeline(
     model,
     answer_fn: Callable[[str, list], str],
     mode: str = "hybrid",
+    rerank: bool = False,
+    rerank_pool: int = _RERANK_POOL_DEFAULT,
 ) -> list[dict]:
     """Run each QA pair through retrieve + answer_fn.
 
@@ -327,6 +329,9 @@ def run_rag_pipeline(
                    _answer_question_api or _answer_question_cli.
         mode: Retrieval mode — "hybrid", "dense", or "bm25". Holding the ingestion and
               the backend fixed and varying only this isolates the retriever's effect.
+        rerank: Passed through to retrieve() — cross-encoder rerank of the top
+                rerank_pool candidates before truncating to k=8.
+        rerank_pool: Passed through to retrieve(). Ignored if rerank=False.
 
     Returns:
         List of result dicts ready for RAGAS, each containing:
@@ -338,7 +343,10 @@ def run_rag_pipeline(
         question = pair["question"]
         logger.info("Running [%s] %s...", pair["id"], question[:70])
         try:
-            chunks = retrieve(query=question, company_name=company, model=model, k=8, mode=mode)
+            chunks = retrieve(
+                query=question, company_name=company, model=model, k=8, mode=mode,
+                rerank=rerank, rerank_pool=rerank_pool,
+            )
             answer = answer_fn(question, chunks)
             rows.append({
                 "id": pair["id"],
@@ -447,6 +455,8 @@ def run_eval(
     answer_backend: str = "api",
     judge_backend: str = "api",
     mode: str = "hybrid",
+    rerank: bool = False,
+    rerank_pool: int = _RERANK_POOL_DEFAULT,
 ) -> None:
     """Run the full eval pipeline and write results to eval/results/.
 
@@ -463,6 +473,9 @@ def run_eval(
         answer_backend: 'api' or 'cli' — how the pipeline's Haiku answers are generated.
         judge_backend: 'api' or 'cli' — how the RAGAS Sonnet judge is called.
         mode: Retrieval mode — 'hybrid' (default), 'dense', or 'bm25'.
+        rerank: Cross-encoder rerank of the top rerank_pool hybrid candidates before
+                truncating to k=8. Default False.
+        rerank_pool: Candidate pool size for reranking. Ignored if rerank=False.
     """
     pairs = load_qa_pairs(QA_PAIRS_PATH)
     if not pairs:
@@ -470,13 +483,15 @@ def run_eval(
         return
 
     logger.info(
-        "Loaded %d QA pairs [answer=%s, judge=%s, mode=%s]",
-        len(pairs), answer_backend, judge_backend, mode,
+        "Loaded %d QA pairs [answer=%s, judge=%s, mode=%s, rerank=%s]",
+        len(pairs), answer_backend, judge_backend, mode, rerank,
     )
 
     model = load_embedding_model()
     answer_fn = _answer_question_api if answer_backend == "api" else _answer_question_cli
-    rows = run_rag_pipeline(pairs, model, answer_fn=answer_fn, mode=mode)
+    rows = run_rag_pipeline(
+        pairs, model, answer_fn=answer_fn, mode=mode, rerank=rerank, rerank_pool=rerank_pool,
+    )
 
     if not rows:
         logger.error("No results produced — ensure FAISS indexes exist in data/indexes/")
@@ -552,6 +567,8 @@ def run_eval(
         "answer_backend": answer_backend,
         "judge_backend": judge_backend,
         "retrieval_mode": mode,
+        "rerank": rerank,
+        "rerank_pool": rerank_pool if rerank else None,
         "metrics": aggregate,
         "per_question": per_question,
     }
@@ -598,6 +615,18 @@ if __name__ == "__main__":
         help="Retrieval mode: 'hybrid' (default) fuses BM25 + FAISS; 'dense' and 'bm25' "
              "run a single leg, for measuring each separately",
     )
+    parser.add_argument(
+        "--rerank", action="store_true",
+        help="Cross-encoder rerank of the top --rerank-pool candidates before truncating "
+             "to k=8. Improves ranking (context_precision), not coverage (context_recall) "
+             "— see the pool-size sweep in rag/retriever.py's _RERANK_POOL_DEFAULT comment.",
+    )
+    parser.add_argument(
+        "--rerank-pool", type=int, default=_RERANK_POOL_DEFAULT,
+        help=f"Candidate pool size for --rerank. Default {_RERANK_POOL_DEFAULT} — the knee "
+             "of the recall plateau on the JPMorgan sweep; going all the way to the full "
+             "corpus scored the same as N~300 for far more cross-encoder calls.",
+    )
     args = parser.parse_args()
 
     # --backend is the shorthand; the specific flags win when given. Keeping them separable is
@@ -614,4 +643,6 @@ if __name__ == "__main__":
             answer_backend=answer_backend,
             judge_backend=judge_backend,
             mode=args.mode,
+            rerank=args.rerank,
+            rerank_pool=args.rerank_pool,
         )
