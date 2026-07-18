@@ -287,6 +287,58 @@ Context precision is rank-sensitive: identical relevant chunks retrieved at rank
 yield very different scores. Context recall is claim-based: if ground truth mentions 3 figures
 and chunks contain 2 of them, recall = 0.67.
 
+### Reading faithfulness and answer_relevancy swings (read before the eval history below)
+
+The two answer-dependent metrics do **not** fail the same way, and conflating them when a number
+moves has produced wrong conclusions in this history before (see `v6_ingestion_fixed`'s ExxonMobil
+case and `v8_hybrid_rerank`'s "Reranking" writeup). Know the mechanism before reading a swing as
+a quality signal.
+
+**`faithfulness` structurally rewards hedging over informativeness.** It's a ratio over the
+answer's *own* claim count — extract claims from the answer (one LLM call), check each against
+the context (another LLM call), report supported/total. There is no fixed target of "what a
+complete answer should say." A hedge ("this information is not available in the filing") produces
+almost no checkable claims, so the ratio trivially lands near 1.0. A complete, correct answer with
+real figures and computed deltas produces many claims, and every one is a fresh chance for the
+verification LLM — which is demonstrably bad at recognizing legitimate synthesis (a computed
+percentage, a paraphrased cause) as "supported" — to flag it as unfaithful even when a human would
+agree it's right. Directly confirmed in `v8_hybrid_rerank`: `exxonmobil_001`/`exxonmobil_005` show
+the version that actually answered the question scoring *lower* than the version that refused to.
+**On top of that**, the verification step is noisy in the plain reproducibility sense — the same
+judge-classification-flip already caught on `context_precision` (ExxonMobil, `v6_ingestion_fixed`)
+shows up here too: `amazon_001`/`amazon_005` had near-identical, equally-well-sourced answers
+across two runs and faithfulness swung 0.889→0.375 and 1.0→0.0. Because the denominator (claim
+count) is small, one flipped verdict moves the score 10-20+ points. **Do not read a faithfulness
+drop as "the answer got worse" without reading the actual answers** — it has been wrong in that
+direction every time this project has checked.
+
+**`answer_relevancy` does not share this bug — it's typically biased the opposite way.** It never
+looks at claims or context at all: an LLM reverse-engineers a few questions the answer would suit,
+embeds them, and cosine-similarities them against the original question. A hedge/non-answer
+generates vague reverse-questions that don't reconstruct the specific original question, so it
+scores *low*, not high — confirmed by JPMorgan's pre-fix garbled answers scoring 0.0
+answer_relevancy and jumping to 0.94-0.99 once the source text was coherent
+(`v7_two_column_fix`), and by ExxonMobil's answer_relevancy moving **+0.1115** in the exact same
+`v8_hybrid_rerank` run where its faithfulness cratered −0.3086 from the same underlying change
+(more complete answers) — same cause, opposite direction on the two metrics, about as clean a
+natural experiment as this harness has produced.
+
+**`answer_relevancy` has its own, different limitation: it measures topicality, not correctness.**
+It never touches the retrieved context, so a fluent, on-topic answer citing the *wrong* figures
+(last year's table instead of this year's) can still score high. It also runs its similarity check
+through the same `all-MiniLM-L6-v2` embedding model this project has already documented a
+vocabulary gap for (Known Issue #4, "net sales" vs "revenue") — a generated reverse-question
+phrased in different-but-correct financial terminology than the original could plausibly be
+undervalued for the same underlying reason dense retrieval is. Not confirmed as an active problem
+here, but a live mechanism-level risk worth remembering.
+
+**Practical rule for reading any future run:** `context_precision`/`context_recall` remain the
+metrics to trust first (the answer is not their input — see "LLM backend selection" above).
+`answer_relevancy` moving with a qualitative change in answer completeness is corroborating
+evidence, not just noise. A `faithfulness` move, especially a large one on its own, is the
+one to distrust by default — verify by reading a few actual answers before citing it, the same
+way `v6`'s ExxonMobil case and `v8`'s Amazon/ExxonMobil case both had to be.
+
 ### Eval result history
 
 | Run | Faithfulness | Answer Relevancy | Context Precision | Context Recall | Notes |
