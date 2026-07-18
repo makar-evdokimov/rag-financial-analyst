@@ -343,9 +343,9 @@ way `v6`'s ExxonMobil case and `v8`'s Amazon/ExxonMobil case both had to be.
 
 | Run | Faithfulness | Answer Relevancy | Context Precision | Context Recall | Notes |
 |---|---|---|---|---|---|
-| v1_baseline | 0.8354 | 0.8481 | 0.6352 | 0.6580 | api judge, k=5, unsplit tables |
-| v2_tables_with_headers | 0.8750 | 0.7536 | 0.5540 | 0.5934 | api judge; header-per-row format confused LLM |
-| v2_tables_v3 | 0.8819 | 0.8757 | 0.6603 | 0.6960 | api judge, k=5, **unsplit** tables |
+| v1_baseline | 0.8041 | 0.4075 | 0.2994 | 0.2945 | api judge, k=5, unsplit tables. **Corrected 2026-07-18** — see note below the "content per chunk" section; do not cite the old 0.8354/0.8481/0.6352/0.6580 |
+| v2_tables_with_headers | 0.8288 | 0.3256 | 0.2358 | 0.2348 | api judge; header-per-row format confused LLM. **Corrected 2026-07-18**, see below |
+| v2_tables_v3 | 0.8571 | 0.4510 | 0.2941 | 0.3163 | api judge, k=5, **unsplit** tables. **Corrected 2026-07-18**, see below |
 | ~~v2_k8~~ | ~~0.8287~~ | ~~0.4553~~ | ~~0.3264~~ | ~~0.3105~~ | 🚨 contaminated judge — do not cite |
 | ~~v3_chunkfix~~ | ~~0.8671~~ | ~~0.4791~~ | ~~0.3243~~ | ~~0.3125~~ | 🚨 contaminated judge — do not cite |
 | ~~v3_hybrid~~ | ~~0.8568~~ | ~~0.6680~~ | ~~0.3891~~ | ~~0.4094~~ | 🚨 contaminated judge — do not cite |
@@ -668,27 +668,70 @@ What contamination *did* move is **faithfulness** (0.8671 → 0.8021 on the dens
 that has read "hybrid fixes this" is more willing to accept an answer's claims. So the metric to
 distrust on the old runs is faithfulness, not the context metrics.
 
-#### Why `v2_tables_v3` (0.6960) still beats `v4_hybrid` (0.3991) — content per chunk
+#### 🚨 Correction (2026-07-18): `v1_baseline`/`v2_tables_with_headers`/`v2_tables_v3` were
+mis-transcribed for months — do not cite the old numbers, and see the retraction below
 
-Two hypotheses were live. The clean re-run decides between them.
+The eval history table above reported `answer_relevancy`/`context_precision`/`context_recall` for
+these three earliest runs at roughly **2x their real values** (faithfulness was close to right).
+Caught by directly reading each file's own stored `metrics` field, which does not match what was
+written here:
 
-**H1 — judge contamination. RULED OUT.** If the cli judge's low scores were an artifact of it
-reading "the chunks genuinely lack the figures", removing the contamination would have lifted
-them. It did not: `v4_dense` recall is 0.3069, versus 0.3125 contaminated. The gap is real.
+| Run | Faithfulness | Answer Relevancy | Context Precision | Context Recall |
+|---|---|---|---|---|
+| v1_baseline | 0.8041 | 0.4075 | 0.2994 | 0.2945 |
+| v2_tables_with_headers | 0.8288 | 0.3256 | 0.2358 | 0.2348 |
+| v2_tables_v3 | 0.8571 | 0.4510 | 0.2941 | 0.3163 |
 
-**H2 — content per chunk. SUPPORTED, and now the working explanation.** Before splitting, a table
-was a single chunk of up to 2,290 chars, so retrieving it pulled the *entire statement* into
-context. After splitting, a retrieved fragment carries ~800 chars — a *slice*. Same retrieval,
-fewer ground-truth claims covered, lower recall.
+`git log -S "0.8354" CLAUDE.md` traces the error to `4988182`, the very first "update CLAUDE.md to
+reflect v2 state" commit — written right after the eval harness shipped and never re-checked
+against the underlying JSON as every later row got added beneath it. **Comparisons *between* these
+three rows still hold** (the ~2x inflation was uniform, not a scramble — v2_tables_with_headers
+really did regress on relevancy/recall from the header-per-row bug, v2_tables_v3 really did fix
+it). What it broke was every comparison *against a later run*: the inflated numbers made the
+earliest, weakest configuration (k=5, no hybrid retrieval, no ingestion fixes) look like the best
+one in the entire history. It wasn't — v1_baseline's real context_recall (0.2945) is the lowest in
+this table, exactly what a pre-hybrid baseline should score.
 
-Splitting stays mandatory (765 tokens will never fit a 256-token embedder). The resolution is to
-decouple what is *matched on* from what is *returned* — **small-to-big retrieval** (build step 7):
-rank the small fragments, hand the LLM the full parent table. H2 being supported is what
-justifies building it.
+Root cause unconfirmed — `eval/results/` is gitignored, so whatever file the original number came
+from, if it ever differed from what's on disk now, is unrecoverable. Two candidates, both worth
+guarding against regardless of which one it was: a plain transcription error, or — `run_eval()`'s
+default output name is `v1_baseline_{today's date}` with no uniqueness beyond the date, so a second
+same-day run without `--output` silently overwrites the first; if this file was written from an
+earlier same-day run's console output before a later same-day rerun overwrote the file on disk, the
+two would disagree permanently with no way to reconcile after the fact. Either way: **a number in
+this file is a claim about a JSON file, not a fact in its own right. Verify against
+`eval/results/<run>.json`'s own `metrics` field before citing or building on an old row** —
+especially one from before the eval harness matured, when nothing else had cross-checked it yet.
 
-⚠️ One confound remains: `v2_tables_v3` used the **api** judge at k=5, so api-vs-cli differences
-*other than* contamination are not excluded. Closing that needs an `ANTHROPIC_API_KEY` and a
-re-run. Until then, treat 0.6960 as suggestive, not as a target that was regressed from.
+#### Why `v4_hybrid` (0.3991) does *not* need explaining relative to `v2_tables_v3` — retracted
+
+This section used to ask "why does `v2_tables_v3` (0.6960) still beat `v4_hybrid` (0.3991)" and
+built a two-hypothesis test to explain a gap that never existed. `v2_tables_v3`'s real
+context_recall is **0.3163** — 0.0094 *higher* than `v4_dense`'s 0.3069 (nearly identical, not a
+0.39-point gap) and lower than `v4_hybrid`'s own 0.3991. There is no dramatic recall regression
+from table-splitting here to explain.
+
+**H1 (judge contamination, ruled out) still stands** — that comparison (`v4_dense` 0.3069 vs
+0.3125 contaminated) never depended on the wrong `v2_tables_v3` number and is unaffected by this
+correction.
+
+**H2 ("content per chunk" causes a big recall loss from splitting) is retracted, not confirmed.**
+The comparison that appeared to support it was built on a number wrong by a factor of ~2.2x. The
+real, much smaller residual gap (`v2_tables_v3` unsplit-**api** 0.3163 vs `v4_dense` split-**cli**
+0.3069) is well within the size of the documented api-vs-cli judge gap on this exact metric
+elsewhere in this file (+0.1116, see "CLI judge vs API judge" above) — and that confound (this
+section's own original ⚠️ note: `v2_tables_v3` used the api judge, `v4_dense` used cli) was never
+closed. With the headline number gone, there is nothing left in this comparison pointing at
+"content per chunk" as a real, measured effect.
+
+**This does not retract small-to-big retrieval's benefit — that rests on its own, independent,
+correctly-documented comparison** (`v4_hybrid_api` → `v5_hybrid_s2b`, all four metrics improved —
+see that section above, unaffected by any of this). What's retracted is the *original
+justification* for prioritizing it. Splitting was already known to be mandatory on its own grounds
+(a 765-token table will never fit a 256-token embedder) and decoupling match-on from returned
+content is sound logic regardless — small-to-big was a reasonable thing to build either way. The
+specific "we lost this much recall to splitting, here's the fix" argument that motivated building
+it first, though, was never actually supported by data.
 
 ## ⚠️ Known issues — do NOT re-introduce these patterns
 
