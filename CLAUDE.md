@@ -7,10 +7,14 @@ Supports single-company Q&A and side-by-side multi-company comparison.
 Currently upgrading from **v1** (basic RAG, Streamlit demo) to **v2**:
 - ✅ Evaluation harness (RAGAS benchmark, 48 QA pairs across 6 companies)
 - ✅ Table-aware ingestion (pdfplumber `find_tables()` + pipe-delimited serialization)
-- ✅ Retrieval depth increase (k=5 → k=8; fixes balance-sheet two-section misses)
+- ✅ Retrieval depth increase (k=5 → k=8 → k=20; k=8 fixed balance-sheet two-section misses,
+  k=20 — promoted 2026-07-18 — recovers most of the rest of JPMorgan's context-metric
+  regression alongside the prose small-to-big extension below; see eval history "k-widening +
+  prose small-to-big" writeup)
 - ✅ Dual LLM backend (Anthropic SDK `api` or `claude -p` subprocess `cli`)
 - ✅ Hybrid retrieval (BM25 + FAISS, weighted RRF)
-- ✅ Small-to-big retrieval (rank fragments, return full parent table)
+- ✅ Small-to-big retrieval (rank fragments, return full parent table or, as of 2026-07-18,
+  full prose column for two-column JPMorgan/Goldman pages)
 - ✅ Two-column layout fix (JPMorgan/Goldman prose de-splicing, Known Issue #11)
 - ✅ Cross-encoder reranking (`rerank=True` is now the default on `retrieve()`, promoted
   2026-07-18; recovers most of the two-column fix's JPMorgan context-metric regression —
@@ -168,7 +172,8 @@ User query
 → weighted Reciprocal Rank Fusion of the two rankings (_RRF_K=60, 50/50 weights)
 → cross-encoder (ms-marco-MiniLM-L-6-v2) rescores top rerank_pool=50 candidates
     (rerank=True is the default; pass rerank=False to disable — see "Reranking" in eval history)
-→ top-8 chunks + query → prompt (SYSTEM_PROMPT in chain.py) → Claude Haiku → grounded answer
+→ top-k (default 20, was 8 until 2026-07-18) chunks + query → prompt (SYSTEM_PROMPT in
+    chain.py) → Claude Haiku → grounded answer
 ```
 
 ### Hybrid retrieval (`mode="hybrid"`, the default)
@@ -357,6 +362,7 @@ way `v6`'s ExxonMobil case and `v8`'s Amazon/ExxonMobil case both had to be.
 | v6_ingestion_fixed | 0.8625 | 0.7012 | 0.4111 | 0.5196 | same config as v5, **corpus rebuilt** with Known Issues #7-9 fixed (all 12 companies re-ingested) |
 | v7_two_column_fix | 0.9046 ⚠️ 46/48 | 0.6685 | 0.3860 | 0.5009 | same config as v6, **JPMorgan + Goldman re-ingested** with Known Issue #11 fixed (two-column de-splicing) |
 | v8_hybrid_rerank | 0.8171 ⚠️ 46/48 | 0.6815 | **0.4261** | **0.5814** | same config as v7, **cross-encoder rerank added** (`rerank=True`, pool=50) — see "Reranking" writeup below |
+| **v9_k20_prose_s2b** | **0.8964** 47/48 | **0.8404** | 0.3982 | **0.6967** | same config as v8, **k=8→20** and **small-to-big extended to two-column prose** — see "k-widening + prose small-to-big" writeup below |
 
 **`v4_dense` → `v4_hybrid` is the trustworthy experiment — for the context metrics only.**
 Same ingestion, same isolated judge, same k=8; only `--mode` differs.
@@ -658,6 +664,111 @@ rerun would tighten the evidence further but weren't judged necessary to reach t
 future run surfaces a *new* large faithfulness drop, don't reflexively re-litigate this one —
 check whether it fits the same two known patterns (hedge-vs-complete-answer, or judge noise on an
 unchanged answer) before treating it as a fresh regression.
+
+#### k-widening + prose small-to-big — `v8_hybrid_rerank` → `v9_k20_prose_s2b`
+
+Two follow-ups left open by the two-column-fix and reranking writeups above, tested together
+rather than in three separate real RAGAS runs. They are not independent: both target the exact
+same JPMorgan regression (splitting one lucky table+narrative chunk into two chunks that compete
+for the top-8, narrative usually winning), so their effects could overlap or cancel rather than
+add — worth checking in combination before spending real eval budget on either alone.
+
+**Change 1 — `k`: 8 → 20**, capped at 20 for latency (a k-widening proxy sweep in an earlier
+session found coverage kept climbing well past 20, but 20 was set as a hard ceiling on
+prohibitive-latency grounds, not because it was the technical optimum). Required adding a `--k`
+CLI flag to `eval/run_eval.py` (previously hardcoded to 8 in `run_rag_pipeline()`); `retrieve()`
+already accepted `k` as a parameter.
+
+**Change 2 — small-to-big extended to two-column prose** (JPMorgan/Goldman only, Known Issue
+#11's fix). Small-to-big previously applied only to split financial tables: `_split_table_doc()`
+tags each fragment with `parent_content` (the whole table's text), and `retrieve()` expands and
+dedups on it generically. Two-column prose fragments never got this — `_extract_prose()` joined
+both columns into one string with `"\n".join(parts)` before `chunk_documents()` ever saw it, so a
+fragment could straddle the seam between two unrelated columns with no way back to a coherent
+parent.
+
+**Column-level parent, not whole-page.** `_extract_prose()` now returns `[left_text, right_text]`
+instead of joining them — each column is its own Document, tagged `is_two_column: True` only when
+the two-column path actually fired (never on ordinary single-column pages, including
+single-column JPMorgan/Goldman pages). `chunk_documents()`'s prose branch mirrors
+`_split_table_doc`'s pattern: a fragment gets `parent_content` = its own column's full text only
+when `is_two_column` is set and the column produced more than one fragment. Whole-page-as-parent
+was considered and rejected — it would hand back two independent column narratives concatenated
+as one semantic unit on expansion, reintroducing the same "unrelated things treated as
+continuous" failure Issue #11 fixed, just one level up. Column-as-parent keeps "parent = the
+coherent unit a fragment belongs to," the same principle `_split_table_doc` follows by parenting
+on a whole table, not a whole page. Re-ingesting JPMorgan and Goldman confirmed the mechanism
+fired as expected: 1,560 of JPMorgan's 3,621 chunks (43%) and 2,263 of Goldman's 5,626 (40%) are
+now tagged `is_two_column`, with `parent_content` attached on all but a handful (the ones that
+came out as a single fragment, where expansion would be a no-op).
+
+**Proxy-sweep first, one real RAGAS run to confirm — the established pattern from the
+`rerank_pool` sweep.** A rank-weighted-AP@k / ground-truth-figure-coverage@k proxy (no LLM calls)
+was run against the re-ingested JPMorgan corpus across all four cells of the 2×2 grid, simulating
+"prose fix off" by ignoring `parent_content` on `is_two_column` chunks specifically (table
+small-to-big untouched in both variants):
+
+| config | AP@k | coverage@k |
+|---|---|---|
+| k=8, prose fix off (≈v8) | 0.9321 | 0.4985 |
+| k=8, prose fix on | 0.9628 | 0.5506 |
+| k=20, prose fix off | 0.9114 | 0.5811 |
+| **k=20, prose fix on** | **0.9488** | **0.6198** |
+
+The combination dominates the `v8`-equivalent baseline on both proxies (AP +0.0167, coverage
++0.1213) and beats each individual change's coverage number too — decisive enough to skip
+separate k-alone and prose-alone real RAGAS runs and confirm the combination directly.
+
+**Real RAGAS confirms it, aggregate:**
+
+| | faithfulness | answer_relevancy | context_precision | context_recall |
+|---|---|---|---|---|
+| v8_hybrid_rerank | 0.8171 (46/48) | 0.6815 | **0.4261** | 0.5814 |
+| **v9_k20_prose_s2b** | **0.8964** (47/48) | **0.8404** | 0.3982 | **0.6967** |
+| Δ | +0.0793 | +0.1589 | −0.0279 | **+0.1153** |
+
+**JPMorgan — the target of both interventions — improved on both context metrics at once for the
+first time in this whole regression saga:**
+
+| JPMorgan Chase | v6 (pre-regression) | v7 (regressed) | v8 (rerank, partial recovery) | v9 (k=20+prose) |
+|---|---|---|---|---|
+| context_precision | 0.2887 | 0.1490 | 0.2771 | **0.3371** |
+| context_recall | 0.3059 | 0.1821 | 0.3077 | **0.6333** |
+
+v7's fix improved answer-facing metrics but broke both context metrics; v8's reranking partially
+recovered them; v9 is the first run where JPMorgan clears its pre-regression (`v6`) baseline on
+**both** — context_recall more than doubles (+0.3256 over v8 alone), and it's the largest
+per-company recall gain in the run (every company's context_recall improved, from Meta's +0.0229
+to JPMorgan's +0.3256 — k-widening is a universal lever, not JPMorgan-specific, but the
+combination with the prose fix lands hardest exactly where it targeted).
+
+**The cost is on context_precision, and it's not JPMorgan-specific either:** Apple −0.0331,
+Amazon −0.0882, Meta −0.1034 (Walmart/ExxonMobil roughly flat, JPMorgan actually improved).
+Expected mechanism: truncating at k=20 instead of k=8 keeps more marginal-ranked candidates even
+after reranking, diluting precision most on companies whose top-8 was already precision-heavy
+(Apple and Meta had the two highest context_precision scores in `v8`). Aggregate context_recall
+gained roughly 4x what aggregate context_precision lost — read as a real net win by this
+project's own standard (context_recall/precision are qcg; the answer is not their input, so
+neither can be attributed to the answering model).
+
+**faithfulness/answer_relevancy moved up almost everywhere** (Apple and Meta dipped slightly on
+faithfulness while answer_relevancy still rose for both) — matches the already-documented
+hedge-vs-complete-answer pattern from the `v8` writeup above, not a new finding to chase.
+
+**Latency — measured, not estimated, JPMorgan-for-JPMorgan against the `v8` (k=8) run's own log**
+(same questions, same company, isolating the k effect from cross-company context-size variance):
+retrieve+answer phase averaged **~3.9s/question at k=8 → ~6.5s/question at k=20**, a ~1.7x
+increase. Mechanism: more chunks *and* small-to-big expansion means several of those chunks are
+now a full table or a full prose column rather than a ~500-char fragment, so the Haiku answer
+call's prompt is substantially larger at k=20. This is the exact tradeoff the k≤20 latency ceiling
+was set to bound — the measurement confirms the direction of concern but doesn't change the
+call, since 20 was already the accepted ceiling going in.
+
+**✅ Promoted to the default (2026-07-18).** `retrieve()`'s `k` default is now 20 (was 8);
+`eval/run_eval.py`'s `k` parameter and `--k` flag default were updated to match, the same way
+`rerank`'s default was kept in sync between the two files. `app.py` calls `retrieve()` without
+passing `k` explicitly, so the Streamlit app picks up the new default automatically, same as it
+did for `rerank=True`.
 
 #### The contaminated runs, and what they did and did not distort
 
@@ -1088,10 +1199,13 @@ traced to a genuine chunk-boundary side effect (splitting a page that used to ac
 both a figures table and a narrative summary into one lucky chunk now makes retrieval choose one).
 Not judge noise — confirmed against untouched-company controls in the same run. **Partially
 resolved by cross-encoder reranking** (`v8_hybrid_rerank`, see "Reranking" writeup in eval history):
-JPMorgan's context_precision/recall recover to roughly pre-regression levels. Remaining follow-up,
-not yet attempted: extending small-to-big's parent-expansion to split prose columns the same way
-it already does split table fragments; a k-widening sweep (k=20-100) was found more promising than
-pool-size tuning on a proxy metric but not yet run against real RAGAS.
+JPMorgan's context_precision/recall recover to roughly pre-regression levels. **Fully resolved by
+k-widening + prose small-to-big** (`v9_k20_prose_s2b`, see that writeup in eval history):
+JPMorgan clears its pre-regression (`v6`) baseline on both context_precision (0.3371 vs 0.2887)
+and context_recall (0.6333 vs 0.3059) for the first time since the regression was introduced.
+Both remaining follow-ups from this note — extending small-to-big's parent-expansion to split
+prose columns, and widening k past 8 — are done and confirmed against real RAGAS, not just a
+proxy metric.
 
 **13. `find_tables()` misclassifies bulleted list items as tables on some pages, fragmenting the
 surrounding prose — ❌ NOT STARTED, found while validating Issue #11's fix**
@@ -1286,3 +1400,12 @@ The dense-only run is the more diagnostic signal: if `v6_finetuned_dense` recall
   "to be safe." Swept N=1..3,556 on JPMorgan: recall plateaus at N≈50, precision at N≈300, and the
   full corpus scores identically to N≈300 — the cross-encoder's per-chunk score doesn't depend on
   N, so once the pool contains its own global top-8 nothing past that point can change the result.
+- `retrieve()`'s `k` default is 20 as of 2026-07-18 (was 8). Do not raise it further without a
+  fresh eval run — the k≤20 ceiling was set on latency grounds (measured ~1.7x slower per
+  question, JPMorgan-for-JPMorgan, at k=20 vs k=8, from larger per-question context after
+  small-to-big expansion), not because 20 was shown to be a technical optimum; an earlier proxy
+  sweep found coverage still climbing past 20. Do not revert it to 8 on account of
+  `v9_k20_prose_s2b`'s per-company context_precision drops (Apple/Amazon/Meta) without weighing
+  the aggregate context_recall gain first — it's roughly 4x the precision cost, and JPMorgan (the
+  regression this change targets) improved on both metrics. See "k-widening + prose small-to-big"
+  in the eval history.

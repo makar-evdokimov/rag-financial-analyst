@@ -370,7 +370,7 @@ def _find_column_gutter(
     return gutter_x
 
 
-def _extract_prose(region: "pdfplumber.page.Page", company_name: str) -> str | None:
+def _extract_prose(region: "pdfplumber.page.Page", company_name: str) -> list[str]:
     """Extract prose text from a page region, splitting genuine two-column layouts.
 
     Only attempted for _TWO_COLUMN_COMPANIES — see the note above that constant
@@ -380,21 +380,31 @@ def _extract_prose(region: "pdfplumber.page.Page", company_name: str) -> str | N
     geometric signal as two prose columns, but splitting it can cut through the
     table itself rather than between two independent columns.
 
+    Returns one string per column rather than one joined string: each column is
+    read top-to-bottom independently and is coherent on its own, but concatenating
+    them before chunking lets a single fragment straddle the seam between two
+    unrelated columns — a smaller-scale version of the interleaving this
+    function exists to prevent in the first place. Keeping columns separate lets
+    the caller tag them for small-to-big parent-expansion at column granularity.
+
     Args:
         region: A pdfplumber Page or FilteredPage to extract prose from.
         company_name: Used to gate the two-column path to known-affected filings.
 
     Returns:
-        Extracted text, or None if the region has none.
+        List of one string (single column / non-two-column path) or two strings
+        (left column, then right column). Empty list if the region has no text.
     """
     if company_name not in _TWO_COLUMN_COMPANIES:
-        return region.extract_text()
+        text = region.extract_text()
+        return [text] if text else []
 
     words = region.extract_words()
     x0, top, x1, bottom = region.bbox
     gutter_x = _find_column_gutter(words, x0, x1)
     if gutter_x is None:
-        return region.extract_text()
+        text = region.extract_text()
+        return [text] if text else []
 
     left_words = [w for w in words if w["x1"] <= gutter_x]
     right_words = [w for w in words if w["x0"] >= gutter_x]
@@ -403,7 +413,8 @@ def _extract_prose(region: "pdfplumber.page.Page", company_name: str) -> str | N
         sum(1 for w in right_words if _is_numeric_word(w["text"])) / len(right_words),
     )
     if max_numeric_frac >= _COLUMN_MAX_NUMERIC_FRAC:
-        return region.extract_text()
+        text = region.extract_text()
+        return [text] if text else []
 
     # y_tolerance=1 for the same reason as the anchor band and ruled-table
     # extraction elsewhere in this file: the pdfplumber default (3) merges
@@ -416,7 +427,10 @@ def _extract_prose(region: "pdfplumber.page.Page", company_name: str) -> str | N
         y_tolerance=_ANCHOR_Y_TOLERANCE
     )
     parts = [t for t in (left_text, right_text) if t and t.strip()]
-    return "\n".join(parts) if parts else region.extract_text()
+    if parts:
+        return parts
+    text = region.extract_text()
+    return [text] if text else []
 
 
 # A cell counts as "long text" (prose-like) at this length and word count — short
@@ -554,7 +568,9 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
         List of Documents. Each Document has:
             - page_content: serialized table text or prose text
             - metadata: {company, page (1-indexed), source (filename),
-                         content_type ("table" | "text")}
+                         content_type ("table" | "text"), and — only on a
+                         two-column page (JPMorgan/Goldman) where the split
+                         actually fired — is_two_column: True}
     """
     documents = []
     source = os.path.basename(pdf_path)
@@ -660,15 +676,20 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
                             return False
                     return True
 
-                text = _extract_prose(page.filter(outside_claimed), company_name)
+                parts = _extract_prose(page.filter(outside_claimed), company_name)
             else:
-                text = _extract_prose(page, company_name)
+                parts = _extract_prose(page, company_name)
 
-            if text and len(text.strip()) > 100:
-                documents.append(Document(
-                    page_content=text,
-                    metadata={**base_meta, "content_type": "text"},
-                ))
+            # >1 part means the two-column split actually fired for this page (see
+            # _extract_prose) — tag those Documents so chunk_documents() knows each
+            # one's parent is its own column, not the whole (still-independent) page.
+            is_two_column = len(parts) > 1
+            for part in parts:
+                if part and len(part.strip()) > 100:
+                    meta = {**base_meta, "content_type": "text"}
+                    if is_two_column:
+                        meta["is_two_column"] = True
+                    documents.append(Document(page_content=part, metadata=meta))
 
     return documents
 
@@ -815,10 +836,18 @@ def chunk_documents(documents: list[Document]) -> list[Document]:
                     metadata={**split.metadata, "chunk_index": i},
                 ))
         else:
-            for i, split in enumerate(prose_splitter.split_text(doc.page_content)):
+            splits = prose_splitter.split_text(doc.page_content)
+            # Small-to-big applies here the same way it does to tables: a fragment
+            # that's part of a two-column page's column should expand back to that
+            # whole column (its coherent parent unit), not stay stranded mid-column.
+            # Skipped when there's only one split — expansion would be a no-op, the
+            # same rule _split_table_doc follows.
+            attach_parent = doc.metadata.get("is_two_column") and len(splits) > 1
+            for i, split in enumerate(splits):
+                extra = {"parent_content": doc.page_content} if attach_parent else {}
                 chunks.append(Document(
                     page_content=split,
-                    metadata={**doc.metadata, "chunk_index": i},
+                    metadata={**doc.metadata, "chunk_index": i, **extra},
                 ))
 
     return chunks

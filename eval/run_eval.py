@@ -317,6 +317,7 @@ def run_rag_pipeline(
     mode: str = "hybrid",
     rerank: bool = True,
     rerank_pool: int = _RERANK_POOL_DEFAULT,
+    k: int = 20,
 ) -> list[dict]:
     """Run each QA pair through retrieve + answer_fn.
 
@@ -330,8 +331,10 @@ def run_rag_pipeline(
         mode: Retrieval mode — "hybrid", "dense", or "bm25". Holding the ingestion and
               the backend fixed and varying only this isolates the retriever's effect.
         rerank: Passed through to retrieve() — cross-encoder rerank of the top
-                rerank_pool candidates before truncating to k=8. Default True.
+                rerank_pool candidates before truncating to k. Default True.
         rerank_pool: Passed through to retrieve(). Ignored if rerank=False.
+        k: Number of chunks retrieved per query. Default 20, matching retrieve()'s own
+           default (promoted from 8 after `v9_k20_prose_s2b` — see the eval history).
 
     Returns:
         List of result dicts ready for RAGAS, each containing:
@@ -344,7 +347,7 @@ def run_rag_pipeline(
         logger.info("Running [%s] %s...", pair["id"], question[:70])
         try:
             chunks = retrieve(
-                query=question, company_name=company, model=model, k=8, mode=mode,
+                query=question, company_name=company, model=model, k=k, mode=mode,
                 rerank=rerank, rerank_pool=rerank_pool,
             )
             answer = answer_fn(question, chunks)
@@ -457,6 +460,7 @@ def run_eval(
     mode: str = "hybrid",
     rerank: bool = True,
     rerank_pool: int = _RERANK_POOL_DEFAULT,
+    k: int = 20,
 ) -> None:
     """Run the full eval pipeline and write results to eval/results/.
 
@@ -474,8 +478,10 @@ def run_eval(
         judge_backend: 'api' or 'cli' — how the RAGAS Sonnet judge is called.
         mode: Retrieval mode — 'hybrid' (default), 'dense', or 'bm25'.
         rerank: Cross-encoder rerank of the top rerank_pool hybrid candidates before
-                truncating to k=8. Default True.
+                truncating to k. Default True.
         rerank_pool: Candidate pool size for reranking. Ignored if rerank=False.
+        k: Number of chunks retrieved per query. Default 20, matching retrieve()'s own
+           default (promoted from 8 after `v9_k20_prose_s2b` — see the eval history).
     """
     pairs = load_qa_pairs(QA_PAIRS_PATH)
     if not pairs:
@@ -483,14 +489,15 @@ def run_eval(
         return
 
     logger.info(
-        "Loaded %d QA pairs [answer=%s, judge=%s, mode=%s, rerank=%s]",
-        len(pairs), answer_backend, judge_backend, mode, rerank,
+        "Loaded %d QA pairs [answer=%s, judge=%s, mode=%s, rerank=%s, k=%s]",
+        len(pairs), answer_backend, judge_backend, mode, rerank, k,
     )
 
     model = load_embedding_model()
     answer_fn = _answer_question_api if answer_backend == "api" else _answer_question_cli
     rows = run_rag_pipeline(
-        pairs, model, answer_fn=answer_fn, mode=mode, rerank=rerank, rerank_pool=rerank_pool,
+        pairs, model, answer_fn=answer_fn, mode=mode, rerank=rerank,
+        rerank_pool=rerank_pool, k=k,
     )
 
     if not rows:
@@ -569,6 +576,7 @@ def run_eval(
         "retrieval_mode": mode,
         "rerank": rerank,
         "rerank_pool": rerank_pool if rerank else None,
+        "k": k,
         "metrics": aggregate,
         "per_question": per_question,
     }
@@ -618,7 +626,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--no-rerank", dest="rerank", action="store_false",
         help="Disable cross-encoder reranking (default: enabled). Reranking rescores the "
-             "top --rerank-pool candidates before truncating to k=8 — improves ranking "
+             "top --rerank-pool candidates before truncating to k — improves ranking "
              "(context_precision), not coverage (context_recall). See the pool-size sweep "
              "in rag/retriever.py's _RERANK_POOL_DEFAULT comment.",
     )
@@ -628,6 +636,11 @@ if __name__ == "__main__":
         help=f"Candidate pool size for reranking. Default {_RERANK_POOL_DEFAULT} — the knee "
              "of the recall plateau on the JPMorgan sweep; going all the way to the full "
              "corpus scored the same as N~300 for far more cross-encoder calls.",
+    )
+    parser.add_argument(
+        "--k", type=int, default=20,
+        help="Number of chunks retrieved per query, passed through to retrieve(). Default "
+             "20 (promoted from 8 by v9_k20_prose_s2b — see the eval history).",
     )
     args = parser.parse_args()
 
@@ -647,4 +660,5 @@ if __name__ == "__main__":
             mode=args.mode,
             rerank=args.rerank,
             rerank_pool=args.rerank_pool,
+            k=args.k,
         )

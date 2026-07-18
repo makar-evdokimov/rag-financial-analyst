@@ -156,7 +156,7 @@ def retrieve(
         query: str,
         company_name: str,
         model: SentenceTransformer,
-        k: int = 8,
+        k: int = 20,
         index_dir: str = "data/indexes",
         mode: str = "hybrid",
         rerank: bool = True,
@@ -175,7 +175,15 @@ def retrieve(
         query: User's natural language question.
         company_name: Which company's index to search.
         model: SentenceTransformer instance — must match the ingestion model.
-        k: Number of chunks to retrieve. Default 8.
+        k: Number of chunks to retrieve. Default 20 (was 8 until `v9_k20_prose_s2b`,
+              2026-07-18). A proxy sweep followed by a real RAGAS run confirmed the
+              wider window: context_recall +0.1153 aggregate, JPMorgan +0.3256 alone
+              (the only run where JPMorgan improved on both context_precision and
+              context_recall at once), at a cost of −0.0279 aggregate context_precision
+              and roughly 1.7x retrieve+answer latency (measured JPMorgan-for-JPMorgan
+              against the k=8 run: ~3.9s/question → ~6.5s/question) from the larger
+              per-question context. See "k-widening + prose small-to-big" in the eval
+              history for the full writeup and per-company breakdown.
         index_dir: Directory where .faiss and .pkl files are stored.
         mode: One of "hybrid" (default), "dense", or "bm25". The single-retriever modes
               exist to measure each leg separately on the eval harness.
