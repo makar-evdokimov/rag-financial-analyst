@@ -464,7 +464,7 @@ def _is_numeric_cell(cell: str) -> bool:
     return stripped.replace(".", "", 1).isdigit()
 
 
-def _looks_like_prose(rows: list[list]) -> bool:
+def _looks_like_prose(rows: list[list], after_merge: bool = False) -> bool:
     """Report whether a find_tables() result is narrative text, not a real table.
 
     find_tables() sometimes misclassifies paragraph text as a table (observed on
@@ -479,8 +479,23 @@ def _looks_like_prose(rows: list[list]) -> bool:
     regardless of how wordy the labels are, so a table is only rejected when
     numeric content is also scarce.
 
+    That per-cell length/word-count signal assumes the misdetected prose reads as
+    a few long cells. It misses a second shape: a bulleted business description
+    (e.g. Goldman's segment definitions, page 6) where find_tables() reads each
+    *line* of a wrapped paragraph as its own short single-cell row — "assignments
+    with respect to mergers" never crosses the length bar individually, so the
+    long-text fraction never rises high enough to even reach the numeric check,
+    despite the group carrying zero digits across dozens of rows.
+
     Args:
         rows: Raw table rows from pdfplumber table.extract().
+        after_merge: True when called on a fully-merged table group rather than
+            a single find_tables() object. The zero-numeric-content check below
+            is only safe post-merge: pre-merge, a legitimate table's own header
+            or sub-label row (e.g. "Fixed Income | Equity | Total") can carry no
+            numeric cells on its own and would be wrongly stripped out of
+            contention before it gets the chance to merge with its numeric
+            siblings (Known Issue #9).
 
     Returns:
         True if the table should be treated as prose rather than serialized as
@@ -490,13 +505,17 @@ def _looks_like_prose(rows: list[list]) -> bool:
     if not cells:
         return False
 
+    numeric_cells = sum(1 for c in cells if _is_numeric_cell(c))
+
+    if after_merge and len(cells) >= 3 and numeric_cells == 0:
+        return True
+
     long_text_cells = sum(
         1 for c in cells if len(c) > _PROSE_CELL_MIN_LEN and len(c.split()) > _PROSE_CELL_MIN_WORDS
     )
     if (long_text_cells / len(cells)) <= _PROSE_FRAC_THRESHOLD:
         return False
 
-    numeric_cells = sum(1 for c in cells if _is_numeric_cell(c))
     return numeric_cells < _PROSE_MIN_NUMERIC_OVERRIDE
 
 
@@ -632,7 +651,7 @@ def extract_text_from_pdf(pdf_path: str, company_name: str) -> list[Document]:
                 # check is cheap and the failure mode (a stray sentence tagged
                 # content_type="table") is exactly what the pre-filter above exists
                 # to avoid.
-                if _looks_like_prose(rows):
+                if _looks_like_prose(rows, after_merge=True):
                     continue
 
                 table_text = _serialize_table(rows)

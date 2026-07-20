@@ -19,9 +19,10 @@ Currently upgrading from **v1** (basic RAG, Streamlit demo) to **v2**:
 - ✅ Cross-encoder reranking (`rerank=True` is now the default on `retrieve()`, promoted
   2026-07-18; recovers most of the two-column fix's JPMorgan context-metric regression —
   see eval history "Reranking" writeup)
-- ⏸️ Fine-tuned financial embeddings (GPL-style, MNR loss, separate training companies) ← PAUSED,
-  see build step 8 / Known Issues #7-10. Ingestion audit found 3 real table-extraction bugs
-  (now fixed) + 1 false alarm; blocked on re-ingesting all 12 companies + a fresh eval run
+- 🔄 Fine-tuned financial embeddings (GPL-style, MNR loss, separate training companies) — resumed
+  2026-07-18, see build step 8 / Known Issues #7-10/#14. GPL training-pair generation done for
+  5 of 6 training companies as of 2026-07-19 (Goldman Sachs in progress); `train_embeddings.py`
+  (MNR fine-tuning) not yet run
 - AWS deployment (S3 for storage, SageMaker for fine-tuning)
 
 ## Run commands
@@ -1243,6 +1244,68 @@ internal-API dependency, not just a cautious pin. **No fix needed or attempted**
 extra minutes for these two specifically in any full re-ingestion run (background it / use a
 generous timeout), same as any other slow job.
 
+**14. `_looks_like_prose()` misses a second prose shape: many short single-cell rows —
+✅ FIXED for Goldman Sachs/Chevron, ⚠️ NOT YET FIXED for Apple/ExxonMobil/JPMorgan Chase**
+Found 2026-07-19 while spot-checking `finetuning/training_pairs.json` for quality: 41 of 1,173
+pairs (3.5%) were generated from passages with zero digits — Goldman Sachs pages 5-8 (business-
+segment definitions, the exact example Issue #8's own docstring already cites) and Chevron pages
+62/274 (audit-report boilerplate). Both were still tagged `content_type="table"` and fed to the
+figure-targeting question generator, which produced exactly the generic questions Issue #8 exists
+to prevent — e.g. "What technology platform does the company use to provide institutional
+investors with market information?"
+
+**Root cause is distinct from Issue #8's original bug, not a recurrence of it.** Issue #8's gate
+(`_looks_like_prose()`) flags a table as prose when a high fraction of its cells are individually
+long (`_PROSE_CELL_MIN_LEN=50` chars, `_PROSE_CELL_MIN_WORDS=8` words) and numeric content is
+scarce. That assumes the misdetected prose reads as a few long cells — true for the original
+motivating examples (Apple's debt-indenture paragraph). It misses a second shape: `find_tables()`
+sometimes reads a bulleted business description as one short single-cell row per wrapped *line*
+("assignments with respect to mergers", 5 words) rather than one long cell per paragraph. No
+individual cell ever crosses the length bar, so the long-text-fraction pre-filter returns 0 and
+the function returns "not prose" *before it ever reaches the numeric-density check* — even though
+the whole group carries zero digits across dozens of rows. Confirmed directly: Goldman page 6's
+groups have `numeric_cells == 0` throughout, but the old function never got that far to check it.
+
+**First fix attempt was wrong and actively harmful — caught by testing, not shipped.** The initial
+diagnosis suspected the ruled-region fallback (`_extract_ruled_table`, Issue #7) instead, since it
+tags `content_type="table"` without ever calling `_looks_like_prose()`. Patching it to reuse the
+same gate broke JPMorgan's Consolidated Balance Sheet (page 169, Issue #7's flagship case) —
+because a ruled-table row band joins a label *and* several numeric columns into one long string
+before any cell-splitting happens, so a normal, correct data row ("Total interest-bearing deposits
+with banks $123,456 $234,567") reads as one long "cell" and gets misclassified as prose. Reverted
+immediately after the regression was found; the ruled-table path was never actually implicated in
+the observed contamination (Goldman/Chevron's bad chunks all come from the `find_tables()` path).
+
+**Actual fix** (`rag/ingest.py`: `_looks_like_prose()` gained an `after_merge: bool` parameter):
+when called on a fully-merged table group (not a single pre-merge `find_tables()` object) with
+≥3 cells and zero numeric cells, reject as prose regardless of the cell-length fraction. Scoped to
+post-merge only — applying it pre-merge would let a legitimate table's own header/sub-label row
+(e.g. "Fixed Income | Equity | Total", zero numeric cells on its own) get wrongly stripped out
+before it has a chance to merge with its numeric siblings, the exact Issue #9 failure mode.
+
+A tighter variant was tried and reverted: requiring a numeric cell to carry a financial-formatting
+marker (thousands separator, decimal, `$`, `%`, parenthesized negative — mirroring `_is_numeric_word`
+in the two-column guard) to rule out a bare year mention counting as "real" data. This fixed one
+remaining Goldman Sachs chunk (page 5, whose sole "numeric" cell was a stray `"2025"`) but broke
+**both** of Issue #8's own originally-documented protected cases: JPMorgan pages 133 and 237, whose
+only numeric cells are a split year header (`"202"`/`"5"`) with no formatting marker at all. Reverted
+in favor of the simpler, unmarked version — validated to leave all five of Issue #8's original
+dangerous-false-positive cases (Amazon p42/p63, ExxonMobil p94, JPMorgan p133/p237) unchanged.
+
+**Validated and applied to Goldman Sachs and Chevron (both training-only, re-ingested 2026-07-19):**
+zero-digit `content_type="table"` chunks went Chevron 2→0, Goldman Sachs 44→5 (the residual 5 are
+mostly under `generate_training_pairs.py`'s 200-char minimum and never reach the question generator
+anyway; only 2 do). GPL training pairs were regenerated for both from the fixed corpus.
+
+**⚠️ The same pattern was found, corpus-wide, in three companies not yet re-ingested with this
+fix: Apple (1 chunk), ExxonMobil (7), and JPMorgan Chase (32).** JPMorgan and Apple/ExxonMobil are
+**eval companies** — re-ingesting them is a materially bigger decision than fixing two training-only
+companies: per this file's own established convention (see Known Issues #7/#11), touching an eval
+company's `.pkl` invalidates comparability with every eval run recorded before the re-ingestion and
+requires a fresh confirmation run. That call was deliberately left to a human rather than made
+unilaterally while fixing a training-data quality issue. **Do not re-ingest Apple, ExxonMobil, or
+JPMorgan Chase on account of this issue without deciding to accept that eval-history cost first.**
+
 ## Coding conventions
 - Type hints on all function signatures
 - Docstrings on public functions: one-line summary + Args + Returns
@@ -1269,17 +1332,29 @@ generous timeout), same as any other slow job.
    256-token limit), but return the **full parent table** to the LLM. Fragment metadata carries
    `parent_content`; `retrieve()` expands and deduplicates by parent identity. All four metrics
    improved: answer_relevancy +0.0785, context_precision +0.0298, context_recall +0.0094.
-8. ⏸️ **Fine-tune embeddings** — GPL-style training data generation + MNR fine-tuning of
-   `all-MiniLM-L6-v2`. Scripts written; ingestion + training not yet run.
-   See "Fine-tuning pipeline" section below for the full methodology. **PAUSED as of
-   2026-07-16**: a spot-check of training-pair quality surfaced four suspected table-extraction
-   bugs (Known Issues #7-10) affecting both the training and eval corpora. Three were real and
-   are now **fixed in `rag/ingest.py`** (#7, #8, #9); the fourth (#10) turned out not to be a
-   bug on closer inspection. Code-side, the audit is done. **Still blocking resume:** only
-   JPMorgan and Goldman have been re-ingested (with #7 only, not yet #8/#9) — the other 10
-   companies' saved indexes predate all three fixes. Resume only after a full re-ingestion of
-   all 12 companies with the current `rag/ingest.py` and a fresh eval run to confirm no
-   regression. See the Known Issues section for the fixes and their validation.
+8. 🔄 **Fine-tune embeddings** — GPL-style training data generation + MNR fine-tuning of
+   `all-MiniLM-L6-v2`. See "Fine-tuning pipeline" section below for the full methodology.
+   Was paused 2026-07-16 after a spot-check of training-pair quality surfaced four suspected
+   table-extraction bugs (Known Issues #7-10) affecting both the training and eval corpora.
+   Three were real and are now **fixed in `rag/ingest.py`** (#7, #8, #9); the fourth (#10)
+   turned out not to be a bug on closer inspection.
+   **Resumed 2026-07-18 — the re-ingestion/re-eval blocker was already cleared and this note
+   just hadn't been updated.** Verified directly against commit timestamps, index file mtimes,
+   and eval result `run_date` fields: fixes #7/#8/#9 landed 2026-07-16 at 02:01/13:10/19:32
+   (`d42d738`/`3839eda`/`436ba30`), and all 10 non-JPMorgan/Goldman companies' `.pkl` indexes
+   are dated 20:29–21:32 that same evening — *after* all three fixes, not before. JPMorgan and
+   Goldman were re-ingested even more recently (07-17/07-18) with the two-column fix (#11) on
+   top. `eval/results/v6_ingestion_fixed.json` records `run_date: 2026-07-16` — the "fresh eval
+   run to confirm no regression" this note demanded already happened, and v7/v8/v9 all build on
+   that same corpus without incident. Both prerequisites were satisfied; nothing in the
+   fine-tuning pipeline itself (training-pair generation, MNR training) had actually been run
+   yet as of 07-18. See the Known Issues section for the fixes and their validation.
+   **GPL training-pair generation (`finetuning/generate_training_pairs.py`) started 2026-07-19.**
+   Done for Microsoft (285 pairs), Netflix (325), Johnson & Johnson (81), NVIDIA (279), and
+   Chevron (122, regenerated after the Known Issue #14 ingestion fix). Goldman Sachs was still
+   generating as of this note. While spot-checking the output, found and fixed a second failure
+   mode in Known Issue #8's prose-detection gate — see Known Issue #14. `train_embeddings.py`
+   (the actual MNR fine-tuning step) has not been run yet.
 9. **AWS deployment** — S3 for PDFs/indexes, SageMaker Training Job for fine-tuning,
    FastAPI serving layer
 
@@ -1386,9 +1461,11 @@ The dense-only run is the more diagnostic signal: if `v6_finetuned_dense` recall
   which metrics the backend can actually affect (`context_precision`/`context_recall` cannot)
 - Do not assume `find_tables()` returning `[]` means a page has no tabular content — it missed
   JPMorgan's entire Consolidated Balance Sheet this way. See Known Issue #7.
-- Do not resume fine-tuning step 8 (training data generation, MNR training) until all 12
-  companies are re-ingested with the current `rag/ingest.py` (Issues #7-9 fixed it, but only
-  JPMorgan/Goldman have been re-ingested so far) and a fresh eval run confirms no regression.
+- Fine-tuning step 8's re-ingestion/re-eval blocker is cleared (see the build sequence entry
+  above) — all 12 companies' saved indexes reflect Issues #7-9, confirmed against commit
+  timestamps and index mtimes, and `v6_ingestion_fixed` (`run_date: 2026-07-16`) is the fresh
+  eval run that confirmed no regression. Do not re-litigate this by re-reading the old
+  "only JPMorgan/Goldman re-ingested" claim — it was stale documentation, not a live blocker.
 - `rerank=True` is the default on `retrieve()` as of 2026-07-18 (was opt-in). Do not revert it to
   `False` on account of `v8_hybrid_rerank`'s faithfulness drop without re-reading the "Reranking"
   writeup first — direct inspection of the worst-hit Amazon/ExxonMobil answers found none of them
@@ -1409,3 +1486,11 @@ The dense-only run is the more diagnostic signal: if `v6_finetuned_dense` recall
   the aggregate context_recall gain first — it's roughly 4x the precision cost, and JPMorgan (the
   regression this change targets) improved on both metrics. See "k-widening + prose small-to-big"
   in the eval history.
+- Do not tighten `_looks_like_prose()`'s numeric check to require a financial-formatting marker
+  (comma, `$`, `%`, decimal, parens) on a cell before counting it as numeric. Tested and reverted:
+  it breaks JPMorgan pages 133/237, Known Issue #8's own originally-documented protected cases,
+  whose only numeric content is a split year header (`"202"`/`"5"`) with no marker at all. See
+  Known Issue #14.
+- Do not re-ingest Apple, ExxonMobil, or JPMorgan Chase to apply Known Issue #14's prose-detection
+  fix without first deciding to accept the eval-history invalidation cost that comes with it (same
+  convention as Known Issues #7/#11) — this was deliberately left undone, not overlooked.
