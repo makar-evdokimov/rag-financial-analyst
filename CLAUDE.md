@@ -21,7 +21,7 @@ Currently upgrading from **v1** (basic RAG, Streamlit demo) to **v2**:
   see eval history "Reranking" writeup)
 - 🔄 Fine-tuned financial embeddings (GPL-style, MNR loss, separate training companies) — resumed
   2026-07-18, see build step 8 / Known Issues #7-10/#14. GPL training-pair generation done for
-  5 of 6 training companies as of 2026-07-19 (Goldman Sachs in progress); `train_embeddings.py`
+  all 6 training companies as of 2026-07-19 (1,602 pairs total); `train_embeddings.py`
   (MNR fine-tuning) not yet run
 - AWS deployment (S3 for storage, SageMaker for fine-tuning)
 
@@ -1349,12 +1349,12 @@ JPMorgan Chase on account of this issue without deciding to accept that eval-his
    that same corpus without incident. Both prerequisites were satisfied; nothing in the
    fine-tuning pipeline itself (training-pair generation, MNR training) had actually been run
    yet as of 07-18. See the Known Issues section for the fixes and their validation.
-   **GPL training-pair generation (`finetuning/generate_training_pairs.py`) started 2026-07-19.**
-   Done for Microsoft (285 pairs), Netflix (325), Johnson & Johnson (81), NVIDIA (279), and
-   Chevron (122, regenerated after the Known Issue #14 ingestion fix). Goldman Sachs was still
-   generating as of this note. While spot-checking the output, found and fixed a second failure
-   mode in Known Issue #8's prose-detection gate — see Known Issue #14. `train_embeddings.py`
-   (the actual MNR fine-tuning step) has not been run yet.
+   **GPL training-pair generation (`finetuning/generate_training_pairs.py`) complete for all 6
+   training companies as of 2026-07-19 (1,602 pairs total):** Microsoft (285), Netflix (325),
+   Johnson & Johnson (81), NVIDIA (279), Chevron (122, regenerated after the Known Issue #14
+   ingestion fix), Goldman Sachs (510). While spot-checking the output, found and fixed a second
+   failure mode in Known Issue #8's prose-detection gate — see Known Issue #14. `train_embeddings.py`
+   (the actual MNR fine-tuning step) has not been run yet — next step.
 9. **AWS deployment** — S3 for PDFs/indexes, SageMaker Training Job for fine-tuning,
    FastAPI serving layer
 
