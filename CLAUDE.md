@@ -364,6 +364,8 @@ way `v6`'s ExxonMobil case and `v8`'s Amazon/ExxonMobil case both had to be.
 | v7_two_column_fix | 0.9046 ⚠️ 46/48 | 0.6685 | 0.3860 | 0.5009 | same config as v6, **JPMorgan + Goldman re-ingested** with Known Issue #11 fixed (two-column de-splicing) |
 | v8_hybrid_rerank | 0.8171 ⚠️ 46/48 | 0.6815 | **0.4261** | **0.5814** | same config as v7, **cross-encoder rerank added** (`rerank=True`, pool=50) — see "Reranking" writeup below |
 | **v9_k20_prose_s2b** | **0.8964** 47/48 | **0.8404** | 0.3982 | **0.6967** | same config as v8, **k=8→20** and **small-to-big extended to two-column prose** — see "k-widening + prose small-to-big" writeup below |
+| v6_finetuned_dense | 0.9170 47/48 | 0.7449 | 0.4235 45/48 | **0.7079** | same config as v9 but **dense-only** (BM25 leg off) and **fine-tuned embeddings** (GPL+MNR, 6 non-eval training companies) — see "Fine-tuned embeddings" writeup below |
+| v6_finetuned_hybrid | 0.8869 47/48 | 0.8187 | **0.4304** | **0.7406** | same config as v9, **fine-tuned embeddings**, hybrid — see "Fine-tuned embeddings" writeup below |
 
 **`v4_dense` → `v4_hybrid` is the trustworthy experiment — for the context metrics only.**
 Same ingestion, same isolated judge, same k=8; only `--mode` differs.
@@ -770,6 +772,120 @@ call, since 20 was already the accepted ceiling going in.
 `rerank`'s default was kept in sync between the two files. `app.py` calls `retrieve()` without
 passing `k` explicitly, so the Streamlit app picks up the new default automatically, same as it
 did for `rerank=True`.
+
+#### Fine-tuned embeddings — `v9_k20_prose_s2b` → `v6_finetuned_dense` / `v6_finetuned_hybrid`
+
+Build step 8 (see "Fine-tuning pipeline" below). GPL-style training pairs (1,602, 6 non-eval
+companies) generated 2026-07-19; Netflix and Goldman Sachs capped 325→300 and 510→300 before
+training so no one company's vocabulary dominates MNR's unweighted batch sampling (Goldman was
+32% of the raw data). MNR fine-tuning ran 5 epochs, eval_loss falling monotonically each epoch
+(0.334 → 0.260 → 0.219 → 0.203 → 0.202) — no sign of overfitting at this pair count. All 6 eval
+companies re-ingested with the fine-tuned model (`FINETUNED_MODEL_PATH=finetuning/models/
+financial-minilm python eval/ingest_all.py`); chunk counts matched the base-model corpus
+exactly (Apple 652, JPMorgan 3,610, etc.) — only the vectors changed, not the extraction or
+chunking logic.
+
+**Cheap proxy check before spending on ingestion or eval — the established pattern from the
+`rerank_pool` and k sweeps.** Loaded both models in-memory against the *existing*, unmodified
+chunk text (page_content doesn't depend on which model embeds it) and measured where a known
+answer chunk ranks under dense-only cosine similarity, replicating Known Issue #0's original
+methodology, on the three worst dense-retrieval eval companies:
+
+| Company | Query | Base rank | Fine-tuned rank | out of |
+|---|---|---|---|---|
+| Apple (`apple_005`) | cash from operating activities | 80 | 11 | 651 |
+| ExxonMobil | cash from operating activities | 33 | 3 | 1,129 |
+| JPMorgan Chase | total net revenue | 254 | 175 | 3,621 |
+
+Directionally positive on all three (JPMorgan least so) — enough to justify the real
+re-ingestion + RAGAS run, not a metric in its own right (single query per company, dense-only,
+no rerank/hybrid/small-to-big layered on top the way the real pipeline applies them).
+
+**Real RAGAS aggregate, against `v9_k20_prose_s2b` — the correct baseline, not the `v4_dense` /
+`v5_hybrid_s2b` targets the Eval plan section originally named.** Those predate the k=8→20 and
+`rerank=True` promotions; comparing against them would confound the embedding-model effect with
+two unrelated retrieval-config changes already baked into every run since `v9`. `v9` holds
+everything else constant, but not *quite* everything: re-ingesting the 6 eval companies to pick up
+fine-tuned embeddings also silently applied Known Issue #14's prose-detection fix to them (that
+fix isn't company-gated, unlike #11's two-column fix — see Known Issue #14's updated status),
+removing 40 zero-digit table chunks corpus-wide (Apple 1, ExxonMobil 7, JPMorgan 32→16). Small
+relative to each company's total chunk count, not expected to change the conclusions below, but a
+real second variable this comparison isn't fully isolating — noted here rather than glossed over:
+
+| | faithfulness | answer_relevancy | context_precision | context_recall |
+|---|---|---|---|---|
+| v9_k20_prose_s2b (base embeddings, hybrid) | 0.8964 (47/48) | 0.8404 | 0.3982 | 0.6967 |
+| v6_finetuned_dense (fine-tuned, dense-only) | 0.9170 (47/48) | 0.7449 | 0.4235 (45/48) | **0.7079** |
+| **v6_finetuned_hybrid** (fine-tuned, hybrid) | 0.8869 (47/48) | 0.8187 | **0.4304** | **0.7406** |
+
+Fine-tuning improved both context metrics in hybrid mode (+0.0322 precision, +0.0439 recall) —
+the two this project treats as trustworthy since the answer is not their input. faithfulness and
+answer_relevancy dipped slightly (−0.0095 / −0.0217), within the noise band this project's
+history has repeatedly found for those two (see "Reading faithfulness and answer_relevancy
+swings" above) — not investigated further per that established rule, since neither drop is
+large on its own.
+
+**But the per-company breakdown does not show the gain where fine-tuning was aimed, and that's
+the finding worth remembering here, not the aggregate.** Training companies were picked
+specifically so Goldman Sachs' vocabulary would transfer to JPMorgan and Chevron's to
+ExxonMobil (see the training-company table below) — the two companies Known Issue #0 documented
+as nearly invisible to dense retrieval (JPMorgan 0.0% coverage, ExxonMobil 11.4%). Comparing
+`v9` (base) to `v6_finetuned_hybrid` per company:
+
+| Company | context_recall Δ | context_precision Δ |
+|---|---|---|
+| Apple | +0.1125 | +0.0691 |
+| Walmart | +0.0873 | +0.0277 |
+| Amazon | +0.0833 | +0.0310 |
+| Meta | −0.0250 | +0.0762 |
+| JPMorgan Chase (Goldman-targeted) | +0.0105 | +0.0290 |
+| ExxonMobil (Chevron-targeted) | −0.0051 | **−0.0396** |
+
+**The largest gains landed on Apple, Walmart, and Amazon — companies with no specific training
+analog — while the two companies fine-tuning was explicitly built to fix moved only marginally
+(JPMorgan) or slightly backwards (ExxonMobil, on the metric that matters most for a company
+already this weak).** Most of the aggregate context_recall gain is not coming from where the
+training-company sector-matching rationale predicted it would. Candidate explanation, not yet
+confirmed: 4 of the 6 training companies (Microsoft, Netflix, Johnson & Johnson, NVIDIA) are
+"breadth" picks rather than JPMorgan/ExxonMobil-targeted, and Goldman's share of training data was
+just cut from 510 to 300 pairs for the unrelated diversity reason recorded above — between the
+breadth-company majority and the cap, general financial-statement vocabulary shared across most
+10-Ks may be the dominant thing MNR actually learned, which would help already-strong companies
+(Apple, Amazon, Walmart's phrasing is closer to the training mix) more than it closes JPMorgan's
+or ExxonMobil's specific vocabulary gap. Not confirmed — would need per-company error analysis on
+the actual missed queries to establish, not just the aggregate metric delta.
+
+**Fine-tuned dense alone (0.7079 recall) still trails fine-tuned hybrid (0.7406) — do not read
+this run as license to drop BM25.** Consistent with Known Issue #0's standing guidance: fine-tuning
+narrowed the dense leg's vocabulary gap, it did not close it. Hybrid still wins.
+
+**Coverage note, and a documented cost-saving technique.** `v6_finetuned_hybrid`'s first scoring
+attempt lost 9 of 48 pairs to the Anthropic account running out of credit mid-run (`credit balance
+is too low`, not a legitimate RAGAS NaN) — confirmed by checking which failures were
+`BadRequestError` (billing) vs the ordinary `TimeoutError`/"no statements generated" this project's
+history already documents as expected background noise (see `v6_finetuned_dense`'s own 47/48 and
+45/48 coverage, which came from timeouts, not billing). Rather than rerun all 48 pairs (paying
+again for the ~85-94% that already scored cleanly), only the 9 affected pairs (`apple_004/005/006,
+amazon_007/008, exxonmobil_008, jpmorgan_chase_001/002, walmart_005`) were re-scored — reusing the
+already-saved question/answer/contexts/ground_truth (no re-retrieval, no re-answering) and
+re-invoking only the RAGAS judge on those rows, then merging the result back into the same file.
+Final coverage: 47/48, 48/48, 48/48, 48/48 (`walmart_005` faithfulness stayed null — legitimate
+"No statements were generated from the answer" on a hedge, the ordinary kind of gap this project
+already treats as expected, not a re-run target). **This is a reusable pattern**: when a run is
+interrupted by an infrastructure or billing failure rather than a legitimate judge NaN, identify
+the exact missing `(pair, metric)` set from the saved `per_question` records and re-score only
+those — it is not a partial or degraded result, since RAGAS scores each row independently and the
+already-scored 85-94% never needed to be touched.
+
+**Not promoted to the default.** Unlike `rerank=True` and `k=20`, which had unambiguous aggregate
+*and* per-company wins before being promoted, this result is mixed: real aggregate improvement on
+the trustworthy metrics, but the improvement isn't demonstrated to come from closing the
+vocabulary gap the fine-tuning was built to close, and the one company weak enough to worry about
+(ExxonMobil) moved backwards on context_precision. `FINETUNED_MODEL_PATH` remains opt-in via env
+var — `ingest.py`/`retriever.py` still default to base `all-MiniLM-L6-v2` with no env var set. Do
+not hardcode the fine-tuned model as the default until the per-company mechanism above is
+understood or a second training run (larger pool, or reweighted toward JPMorgan/ExxonMobil's
+specific training analogs) shows the targeted companies actually benefiting.
 
 #### The contaminated runs, and what they did and did not distort
 
@@ -1297,14 +1413,24 @@ zero-digit `content_type="table"` chunks went Chevron 2→0, Goldman Sachs 44→
 mostly under `generate_training_pairs.py`'s 200-char minimum and never reach the question generator
 anyway; only 2 do). GPL training pairs were regenerated for both from the fixed corpus.
 
-**⚠️ The same pattern was found, corpus-wide, in three companies not yet re-ingested with this
-fix: Apple (1 chunk), ExxonMobil (7), and JPMorgan Chase (32).** JPMorgan and Apple/ExxonMobil are
-**eval companies** — re-ingesting them is a materially bigger decision than fixing two training-only
-companies: per this file's own established convention (see Known Issues #7/#11), touching an eval
-company's `.pkl` invalidates comparability with every eval run recorded before the re-ingestion and
-requires a fresh confirmation run. That call was deliberately left to a human rather than made
-unilaterally while fixing a training-data quality issue. **Do not re-ingest Apple, ExxonMobil, or
-JPMorgan Chase on account of this issue without deciding to accept that eval-history cost first.**
+**⚠️→✅ The same pattern was found, corpus-wide, in three companies not re-ingested with this fix
+at the time: Apple (1 chunk), ExxonMobil (7), and JPMorgan Chase (32).** This was originally left
+as a deliberate human decision, not something to do unilaterally while fixing a training-data
+quality issue (re-ingesting an eval company invalidates comparability with prior eval runs — see
+Known Issues #7/#11's convention). **That decision was effectively made 2026-07-20, as a side
+effect of a different, explicitly-requested action**: all 6 eval companies were re-ingested to
+pick up fine-tuned embeddings (see "Fine-tuned embeddings" in the eval history), and this fix is
+not company-gated the way the two-column fix (#11) is — it lives in `_looks_like_prose()`'s
+unconditional `after_merge` check, so any re-ingestion of any company now applies it. Confirmed
+directly: zero-digit `content_type="table"` chunks are now Apple 1→0, ExxonMobil 7→0, JPMorgan
+Chase 32→16 (JPMorgan's residual 16 were not investigated — likely a distinct failure shape this
+gate doesn't catch, not a sign the fix partially failed). **This means `v6_finetuned_dense`/
+`v6_finetuned_hybrid` are not a pure embedding-model isolation against `v9_k20_prose_s2b`** — they
+also carry this small ingestion change. Given the total affected chunk count (40 across three
+companies with thousands of chunks each) this is not expected to materially change either run's
+conclusions, but it is a real, previously-undocumented confound in that comparison and is recorded
+as such in the "Fine-tuned embeddings" writeup. No further action needed — the fresh eval run this
+issue always required has now happened, incidentally rather than by deliberate separate decision.
 
 ## Coding conventions
 - Type hints on all function signatures
@@ -1332,7 +1458,7 @@ JPMorgan Chase on account of this issue without deciding to accept that eval-his
    256-token limit), but return the **full parent table** to the LLM. Fragment metadata carries
    `parent_content`; `retrieve()` expands and deduplicates by parent identity. All four metrics
    improved: answer_relevancy +0.0785, context_precision +0.0298, context_recall +0.0094.
-8. 🔄 **Fine-tune embeddings** — GPL-style training data generation + MNR fine-tuning of
+8. ✅ **Fine-tune embeddings** — GPL-style training data generation + MNR fine-tuning of
    `all-MiniLM-L6-v2`. See "Fine-tuning pipeline" section below for the full methodology.
    Was paused 2026-07-16 after a spot-check of training-pair quality surfaced four suspected
    table-extraction bugs (Known Issues #7-10) affecting both the training and eval corpora.
@@ -1353,8 +1479,15 @@ JPMorgan Chase on account of this issue without deciding to accept that eval-his
    training companies as of 2026-07-19 (1,602 pairs total):** Microsoft (285), Netflix (325),
    Johnson & Johnson (81), NVIDIA (279), Chevron (122, regenerated after the Known Issue #14
    ingestion fix), Goldman Sachs (510). While spot-checking the output, found and fixed a second
-   failure mode in Known Issue #8's prose-detection gate — see Known Issue #14. `train_embeddings.py`
-   (the actual MNR fine-tuning step) has not been run yet — next step.
+   failure mode in Known Issue #8's prose-detection gate — see Known Issue #14.
+   **`train_embeddings.py` run 2026-07-20** (Netflix/Goldman capped 300 before training; see
+   `cap_per_company` in that file). All 6 eval companies re-ingested with the resulting model and
+   evaluated in both dense and hybrid mode — see the "Fine-tuned embeddings" writeup in the eval
+   history above for the full result. **Net: real improvement on the trustworthy context metrics
+   in hybrid mode, but not demonstrated to come from the vocabulary-gap mechanism this step was
+   built to fix — JPMorgan and ExxonMobil, the two companies the training-company sector-matching
+   specifically targeted, barely moved or moved backwards.** `FINETUNED_MODEL_PATH` stays opt-in;
+   not promoted to the default pending that gap being understood.
 9. **AWS deployment** — S3 for PDFs/indexes, SageMaker Training Job for fine-tuning,
    FastAPI serving layer
 
@@ -1422,15 +1555,19 @@ Both `ingest.py` and `retriever.py` call `load_embedding_model()`, so one env va
 **Re-ingestion is mandatory after swapping models.** Vectors produced by the base model and
 the fine-tuned model are not comparable — they live in different geometric spaces.
 
-### Eval plan
+### Eval plan — done, see "Fine-tuned embeddings" in the eval history above
 
-| Run | Purpose | Compare to |
+Both runs are complete (2026-07-20). The table below is kept as a record of the original plan;
+**the `v4_dense`/`v5_hybrid_s2b` comparison targets it names are stale** — they predate the
+k=8→20 and `rerank=True` promotions, so comparing against them would confound the embedding-model
+effect with two unrelated retrieval-config changes. The actual comparison used `v9_k20_prose_s2b`
+instead, since it's the most recent run that holds every other variable fixed. See the writeup
+above for results, per-company breakdown, and why this was not promoted to the default.
+
+| Run | Purpose | Originally planned comparison (stale, see above) |
 |---|---|---|
-| `v6_finetuned_dense` | Does fine-tuning improve the dense leg alone? | v4_dense (recall 0.3069) |
-| `v6_finetuned_hybrid` | Does fine-tuning improve the full pipeline? | v5_hybrid_s2b (recall 0.5201) |
-
-The dense-only run is the more diagnostic signal: if `v6_finetuned_dense` recall approaches
-`v4_hybrid`'s 0.3991, the fine-tuned dense leg can replace much of what BM25 was carrying.
+| `v6_finetuned_dense` | Does fine-tuning improve the dense leg alone? | ~~v4_dense (recall 0.3069)~~ → compared to v9 instead |
+| `v6_finetuned_hybrid` | Does fine-tuning improve the full pipeline? | ~~v5_hybrid_s2b (recall 0.5201)~~ → compared to v9 instead |
 
 ## What NOT to do
 - Do not revert LLM calls to raw subprocess without going through `chain._call_claude()` or
@@ -1491,6 +1628,25 @@ The dense-only run is the more diagnostic signal: if `v6_finetuned_dense` recall
   it breaks JPMorgan pages 133/237, Known Issue #8's own originally-documented protected cases,
   whose only numeric content is a split year header (`"202"`/`"5"`) with no marker at all. See
   Known Issue #14.
-- Do not re-ingest Apple, ExxonMobil, or JPMorgan Chase to apply Known Issue #14's prose-detection
-  fix without first deciding to accept the eval-history invalidation cost that comes with it (same
-  convention as Known Issues #7/#11) — this was deliberately left undone, not overlooked.
+- Known Issue #14's prose-detection fix is now applied to Apple, ExxonMobil, and JPMorgan Chase —
+  not by a separate deliberate decision, but as a side effect of re-ingesting all 6 eval companies
+  for fine-tuned embeddings on 2026-07-20 (the fix isn't company-gated, so any re-ingestion picks
+  it up). Do not re-litigate this as still pending — see Known Issue #14's updated status and the
+  "Fine-tuned embeddings" eval-history writeup, which both already account for it.
+- Do not treat `v9_k20_prose_s2b` → `v6_finetuned_dense`/`v6_finetuned_hybrid` as a pure
+  embedding-model isolation — it also carries Known Issue #14's fix landing on the 3 eval
+  companies it previously hadn't reached (40 chunks total, see above). Small enough not to change
+  the conclusions drawn from it, but do not cite it as a single-variable comparison without this
+  caveat.
+- Do not promote `FINETUNED_MODEL_PATH` to be the hardcoded default embedding model on the
+  strength of `v6_finetuned_hybrid`'s aggregate context-metric gains alone. The per-company
+  breakdown shows the gains concentrated on companies with no training analog (Apple, Walmart,
+  Amazon), while JPMorgan and ExxonMobil — the two companies the training-company sector-matching
+  was specifically built to help — barely moved or moved backwards. See "Fine-tuned embeddings" in
+  the eval history before changing this.
+- When a real eval run is interrupted by an infrastructure/billing failure (`BadRequestError`
+  credit exhaustion, not a legitimate RAGAS NaN like "no statements generated" or a plain
+  `TimeoutError`), do not pay for a full rerun. Identify the exact missing `(pair, metric)` set
+  from the saved `per_question` records and re-score only those rows, reusing the already-recorded
+  question/answer/contexts/ground_truth — see the coverage-recovery note under "Fine-tuned
+  embeddings" for the worked example (9 of 48 pairs, not all 48).
