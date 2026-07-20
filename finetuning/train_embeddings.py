@@ -39,6 +39,50 @@ MODEL_OUTPUT_DIR = FINETUNING_DIR / "models" / "financial-minilm"
 
 _BASE_MODEL = "all-MiniLM-L6-v2"
 _MIN_PAIRS_WARN = 200
+_MAX_PAIRS_PER_COMPANY = 300
+
+
+def cap_per_company(
+    pairs: list[dict],
+    max_per_company: int = _MAX_PAIRS_PER_COMPANY,
+    seed: int = 42,
+) -> list[dict]:
+    """Downsample any company's pairs above max_per_company before training.
+
+    Training companies were picked for sector diversity so no one company's
+    vocabulary dominates gradient updates (see CLAUDE.md fine-tuning pipeline
+    section). Goldman Sachs generated 510 of 1,602 pairs (32%) vs. Johnson &
+    Johnson's 81 (5%) purely because it has more/longer table chunks, not
+    because its vocabulary is 6x more valuable to learn — left uncapped, MNR's
+    unweighted batch sampling would train mostly on Goldman's investment-banking
+    terms at the expense of the other five sectors' breadth.
+
+    Args:
+        pairs: All training pairs.
+        max_per_company: Cap per company. Companies at or below this are untouched.
+        seed: Random seed for reproducible sampling.
+
+    Returns:
+        Pairs with any over-cap company's list shuffled and truncated.
+    """
+    rng = random.Random(seed)
+    by_company: dict[str, list[dict]] = {}
+    for p in pairs:
+        by_company.setdefault(p["company"], []).append(p)
+
+    result = []
+    for company, company_pairs in by_company.items():
+        if len(company_pairs) > max_per_company:
+            shuffled = list(company_pairs)
+            rng.shuffle(shuffled)
+            kept = shuffled[:max_per_company]
+            logger.info(
+                "  %s: capped %d → %d pairs", company, len(company_pairs), len(kept),
+            )
+            result.extend(kept)
+        else:
+            result.extend(company_pairs)
+    return result
 
 
 def load_pairs(path: Path) -> list[dict]:
@@ -104,6 +148,10 @@ def run(epochs: int, batch_size: int, warmup_fraction: float) -> None:
     """
     all_pairs = load_pairs(TRAINING_PAIRS_PATH)
     logger.info("Loaded %d pairs from %s", len(all_pairs), TRAINING_PAIRS_PATH)
+
+    logger.info("Capping per-company pairs at %d:", _MAX_PAIRS_PER_COMPANY)
+    all_pairs = cap_per_company(all_pairs)
+    logger.info("Total after cap: %d", len(all_pairs))
 
     if len(all_pairs) < _MIN_PAIRS_WARN:
         logger.warning(
