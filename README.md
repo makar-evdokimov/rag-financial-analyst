@@ -195,4 +195,4 @@ python eval/run_eval.py --output my_run_dense --mode dense
 
 ## Author
 
-Makar Evdokimov — [GitHub](https://github.com/makar-evdokimov) · [LinkedIn](https://linkedin.com/in/makar-evdokimov)
+Makar Evdokimov — [LinkedIn](https://linkedin.com/in/makar-evdokimov)
