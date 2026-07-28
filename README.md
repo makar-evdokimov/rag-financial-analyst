@@ -1,195 +1,197 @@
 # RAG Financial Analyst
 
-A Streamlit application that lets you upload 10-K annual report filings, ask questions in plain English, and get grounded answers with source citations — across multiple companies simultaneously.
+A retrieval-augmented generation system for querying SEC 10-K annual reports. Ask a question in
+plain English about a company's filing — or several at once — and get a cited, grounded answer
+sourced from the actual document text and tables.
 
-Built to demonstrate end-to-end RAG (Retrieval-Augmented Generation) pipeline engineering, from PDF ingestion to production-ready Streamlit UI.
-
-**Status:** v1 is complete and working. v2 is in active development — see [roadmap](#v2-roadmap) below.
+Built as an end-to-end RAG engineering project: PDF ingestion, hybrid retrieval, reranking,
+a RAGAS evaluation harness, and a fine-tuned embedding model, all measured and iterated against
+real metrics rather than tuned by feel.
 
 ![App screenshot](docs/screenshot.png)
-<!-- Replace with actual screenshot after first run -->
 
 ---
 
 ## What it does
 
-- **Chat with 10-K filings** — ask any question about a company's annual report and get a cited, grounded answer
-- **Compare companies side by side** — query multiple 10-K indexes simultaneously and get a structured comparative analysis
-- **Source transparency** — every answer includes expandable source references showing the exact passage and page number it came from
+- **Chat with a 10-K filing** — ask about revenue, expenses, ratios, segment performance, or risk
+  factors and get an answer grounded in the filing, with page-level citations
+- **Compare companies side by side** — query two ingested filings at once and get a structured,
+  per-company comparison
+- **Source transparency** — every answer links back to the exact retrieved passage or table it
+  came from
 
----
+## Architecture
 
-## How it works
+**Ingestion** (once per PDF)
 
-The pipeline has two phases:
-
-**Ingestion (once per document)**
 ```
-PDF → pdfplumber → pages → RecursiveCharacterTextSplitter → chunks
-→ sentence-transformers (all-MiniLM-L6-v2) → embeddings
-→ FAISS IndexFlatL2 → saved to disk (.faiss + .pkl)
+PDF
+ └─ pdfplumber: structured tables via find_tables(), with a fallback pass for
+    tables ruled only by horizontal lines (which find_tables() misses)
+ └─ prose extracted from the remaining page area, with column-aware splitting
+    for two-column filings
+ └─ chunking: tables split at row boundaries with headers repeated per chunk;
+    prose split with a recursive character splitter
+ └─ sentence-transformers embeddings → FAISS index (one per company)
 ```
 
-**Query (every user question)**
+**Query** (per question)
+
 ```
-User question → embed with same model → FAISS similarity search
-→ top-k relevant chunks → prompt + context → Claude Haiku → grounded answer
+question
+ ├─ dense leg:   embed → FAISS similarity search
+ └─ lexical leg: BM25 over the same chunks
+ → fused by weighted Reciprocal Rank Fusion
+ → cross-encoder reranks the fused candidates
+ → top-ranked fragments are expanded back to their full parent table or
+   prose section ("small-to-big" retrieval), so the model sees complete
+   context instead of an isolated slice
+ → passages + question → Claude → grounded, cited answer
 ```
 
-Each chunk carries metadata (company, page number, source filename) preserved through the entire pipeline, enabling precise citations in every answer.
-
----
+Retrieval is hybrid by design: dense embeddings alone struggle to rank a well-formed financial
+table above generic prose (they score topicality, not answer relevance), and BM25 alone misses
+synonyms a 10-K won't use verbatim ("net sales" vs. "revenue"). Combining both, then reranking
+and reconstructing full tables from matched fragments, took retrieval accuracy on this project's
+benchmark from ~30% to ~70% (see [Evaluation](#evaluation) below).
 
 ## Tech stack
 
-| Layer | Library | Purpose |
+| Layer | Library | Notes |
 |---|---|---|
-| PDF parsing | `pdfplumber` | Page-by-page text extraction, handles financial tables better than PyPDF2 |
-| Chunking | `langchain-text-splitters` | `RecursiveCharacterTextSplitter` — splits on paragraph breaks before character count |
-| Embeddings | `sentence-transformers` | `all-MiniLM-L6-v2` — 384-dim vectors, runs locally, no API key needed |
-| Vector store | `faiss-cpu` | `IndexFlatL2` — exact nearest-neighbor search |
-| LLM | `anthropic` | Claude Haiku — fast, cheap, strong instruction following |
-| UI | `streamlit` | Single-file web app with file upload and chat interface |
+| PDF parsing | `pdfplumber` | Table-aware extraction, plus a ruled-line fallback and two-column layout handling |
+| Chunking | `langchain-text-splitters` | Row-aware for tables, recursive character splitting for prose |
+| Embeddings | `sentence-transformers` | `all-MiniLM-L6-v2` base model, with an optional GPL/MNR fine-tuned variant (see [Fine-tuning](#fine-tuned-embeddings)) |
+| Lexical retrieval | `rank-bm25` | Pure-Python BM25Okapi, fused with dense scores via RRF |
+| Reranking | `sentence-transformers` (cross-encoder) | `ms-marco-MiniLM-L-6-v2` over the fused candidate pool |
+| Vector store | `faiss-cpu` | `IndexFlatL2`, one index per company |
+| LLM | `anthropic` | Claude Haiku for answers; Claude Sonnet as an independent RAGAS judge |
+| Evaluation | `ragas` | Faithfulness, answer relevancy, context precision, context recall |
+| UI | `streamlit` | Single-file app with upload, single-company, and comparison modes |
 
----
+## Evaluation
+
+Retrieval and generation quality are tracked with [RAGAS](https://github.com/explodinggradients/ragas)
+against a 48-question benchmark spanning six companies (Apple, Amazon, Meta, ExxonMobil, Walmart,
+JPMorgan Chase) across income statement, balance sheet, cash flow, segment performance, expense,
+and ratio questions.
+
+| Metric | What it measures |
+|---|---|
+| Faithfulness | Are the claims in the answer supported by the retrieved passages? |
+| Answer relevancy | Does the answer actually address the question asked? |
+| Context precision | Are the relevant chunks ranked near the top of what's retrieved? |
+| Context recall | What fraction of the ground-truth information was retrieved at all? |
+
+`context_precision`/`context_recall` are computed from the question, retrieved contexts, and
+ground truth alone — the generated answer is never an input — so they're the most reliable signal
+for retrieval quality specifically, independent of anything the LLM does with what it's given.
+
+| Configuration | Faithfulness | Answer relevancy | Context precision | Context recall |
+|---|---|---|---|---|
+| v1 — dense retrieval only, k=5 | 0.804 | 0.408 | 0.299 | 0.295 |
+| Current default — hybrid + rerank + k=20 + small-to-big | 0.896 | 0.840 | 0.398 | 0.697 |
+| + fine-tuned embeddings (hybrid) | 0.887 | 0.819 | **0.430** | **0.741** |
+
+Each step in that progression — hybrid retrieval, table/chunk-boundary fixes, reranking, wider
+top-k, small-to-big context expansion, fine-tuned embeddings — was measured independently against
+this benchmark before being adopted, including cases where a change helped on one metric while
+regressing another for identifiable reasons (e.g. reranking recovered retrieval accuracy that a
+chunking fix had temporarily cost). The full experimental history is in
+[`docs/engineering_notes.md`](docs/engineering_notes.md).
+
+### Fine-tuned embeddings
+
+`finetuning/` contains a Generative Pseudo-Labeling (GPL) pipeline: Claude generates
+figure-targeting questions for table passages from six companies held out of the eval set
+(chosen for sector overlap with the eval companies' weakest spots — Goldman Sachs for JPMorgan,
+Chevron for ExxonMobil, etc.), a cross-encoder filters low-quality pairs, and the base embedding
+model is fine-tuned with `MultipleNegativesRankingLoss`. Training and eval companies are kept
+strictly separate to avoid passage-level leakage.
+
+The fine-tuned model improves both context metrics in hybrid mode over the base model. It's
+available via the `FINETUNED_MODEL_PATH` environment variable and is opt-in rather than the
+default — the per-company gains don't cleanly track the specific vocabulary gaps it targeted,
+which is worth understanding before relying on it (see the engineering notes).
 
 ## Project structure
 
 ```
 rag-financial-analyst/
-├── app.py                  ← Streamlit entry point
+├── app.py                        Streamlit entry point
 ├── rag/
-│   ├── __init__.py
-│   ├── ingest.py           ← PDF → chunks → FAISS index
-│   ├── retriever.py        ← query → top-k chunks
-│   └── chain.py            ← prompt + LLM call → grounded answer
-├── eval/                   ← v2: RAGAS evaluation harness
-│   ├── qa_pairs.json       ← benchmark QA dataset (63 questions, 6 companies)
-│   ├── generate_ground_truth.py  ← retrieves chunks + writes prompts for external LLM
-│   ├── run_eval.py         ← runs pipeline + scores with RAGAS metrics
-│   └── results/            ← per-run JSON results (gitignored)
-├── data/
-│   ├── reports/            ← PDF files (gitignored)
-│   └── indexes/            ← FAISS indexes (gitignored)
-├── notebooks/
-│   └── demo.ipynb          ← step-by-step pipeline walkthrough
-├── requirements.txt
-└── README.md
+│   ├── ingest.py                 PDF → chunks → FAISS index
+│   ├── retriever.py              Hybrid retrieval, reranking, small-to-big expansion
+│   └── chain.py                  Prompt construction + LLM call
+├── eval/
+│   ├── qa_pairs.json             48-question RAGAS benchmark, 6 companies
+│   ├── run_eval.py               RAGAS metrics runner
+│   └── results/                  Per-run outputs (gitignored)
+├── finetuning/
+│   ├── generate_training_pairs.py   GPL question generation + cross-encoder filtering
+│   └── train_embeddings.py          MultipleNegativesRankingLoss fine-tuning
+├── notebooks/demo.ipynb          Annotated walkthrough of the core ingest → retrieve → answer pipeline
+├── docs/engineering_notes.md     Detailed build history: what was tried, what the data showed
+└── data/reports/                 Source 10-K PDFs
 ```
-
----
 
 ## Setup
 
-### 1. Clone the repo
 ```bash
 git clone https://github.com/makar-evdokimov/rag-financial-analyst.git
 cd rag-financial-analyst
-```
-
-### 2. Install dependencies
-```bash
 pip install -r requirements.txt
 ```
 
-### 3. Set up your API key
 Create a `.env` file in the project root:
+
 ```
 ANTHROPIC_API_KEY=your-key-here
 ```
-Get your key at [console.anthropic.com](https://console.anthropic.com). The app uses Claude Haiku which costs around $0.23 per 100,000 queries.
 
-### 4. Run the app
+Then run the app:
+
 ```bash
 streamlit run app.py
 ```
 
-The app opens automatically at `http://localhost:8501`.
-
----
-
 ## Usage
 
-1. **Upload a 10-K PDF** — use the sidebar to upload an annual report and enter the company name. Ingestion takes ~30 seconds per document. You can find 10-K PDFs on company investor relations pages (e.g. [investor.apple.com](https://investor.apple.com)).
+1. **Upload a 10-K PDF** in the sidebar and give it a company name. Ingestion takes roughly
+   30 seconds per document.
+2. **Ask a question** in plain English — e.g. "What was operating cash flow in the most recent
+   fiscal year?"
+3. **Compare companies** by ingesting two or more filings, switching to comparison mode, and
+   asking a question — you'll get a side-by-side answer.
+4. **Check sources** — every answer's expandable source panel shows the exact passage and page
+   number it's grounded in.
 
-2. **Ask a question** — type any question in the main input and click Ask. The app retrieves the most relevant passages and generates a cited answer.
+## Running the evaluation harness
 
-3. **Compare companies** — ingest two or more companies, switch to "Compare companies" mode, and ask a question to get a side-by-side analysis.
+```bash
+# Re-ingest all six eval companies
+python eval/ingest_all.py
 
-4. **Inspect sources** — expand any Source reference below the answer to read the exact passage Claude based its statement on.
+# Quick smoke test — one question per company, no RAGAS scoring
+python eval/run_eval.py --smoke
 
----
+# Full benchmark run
+python eval/run_eval.py --output my_run
 
-## Known limitations and future improvements
+# Isolate one retrieval leg (dense-only or lexical-only) against fixed ingestion
+python eval/run_eval.py --output my_run_dense --mode dense
+```
 
-### 1. Semantic mismatch between query language and document terminology
+## Known limitations
 
-Example: Querying "total revenue" may fail to retrieve the most relevant passage because Apple's 10-K uses "net sales" — a standard accounting term that general-purpose embedding models treat as only weakly related.
-
-**Potential fixes:**
-- Query expansion via LLM before retrieval
-- Domain-specific embedding model (e.g. FinBERT)
-- Hybrid BM25 + vector search via LangChain `EnsembleRetriever`
-
-### 2. Table parsing degrades embedding quality
-
-Key financial figures live in income statement and balance sheet tables. `pdfplumber`'s default text extraction collapses table structure into a stream of concatenated headers and numbers, producing chunks whose embeddings are less meaningful.
-
-**Potential fixes:**
-- Use `pdfplumber`'s `extract_tables()` for structured row serialization
-- Parse SEC EDGAR HTM filings with `BeautifulSoup` instead of PDFs
-
-### 3. Mid-sentence chunk boundaries
-
-`RecursiveCharacterTextSplitter` occasionally splits mid-sentence, which looks rough in the source references panel.
-
-**Potential fix:** increase `chunk_overlap` or use a sentence-boundary-aware splitter.
-
-### Impact
-
-Both table parsing and semantic mismatch primarily affect quantitative queries ("what was the revenue?"). Qualitative queries ("what are the main risk factors?", "how does management describe competition?") retrieve well because they target prose sections with preserved text structure.
-
----
-
-## Experimental findings
-
-**Query specificity matters for retrieval quality.** Testing revealed that retrieval-optimized queries (containing exact years and financial terminology) outperform natural language questions when used as FAISS search queries. The query "net sales 2025 2024" retrieves more relevant chunks than "what were the net sales and how do they compare to the previous year?" — because the former resembles document language while the latter is conversational.
-
-**LLM query rewriting does not always help.** An LLM-based query rewriting step was tested but produced worse results for specific financial queries, as rewriting introduced abstraction that moved the query vector away from relevant chunks. Query rewriting is most valuable for vague queries and counterproductive for specific ones.
-
----
-
-## Notebook walkthrough
-
-`notebooks/demo.ipynb` contains a step-by-step walkthrough of the full pipeline with real output — PDF extraction, chunking statistics, FAISS index construction, and manual retrieval tests. Useful for understanding the engineering decisions made in each module.
-
----
-
-## v2 Roadmap
-
-The v1 limitations above are real and measurable. Rather than guess at fixes, v2 starts by building an evaluation harness to get hard numbers, then improves one thing at a time and re-measures.
-
-### Step 1 — Evaluation harness (in progress)
-A benchmark of ~63 question-answer pairs across six companies from different industries: **Apple, Amazon, Meta, ExxonMobil, Walmart, JPMorgan Chase**. Questions are designed to stress-test the known weak points — terminology mismatches, multi-page synthesis, figures buried in footnotes, and questions the system should decline to answer.
-
-Scored with [RAGAS](https://github.com/explodinggradients/ragas) metrics:
-| Metric | What it measures |
-|---|---|
-| Faithfulness | Does the answer stay within what the retrieved passages actually say? |
-| Answer relevancy | Does the answer address the question? |
-| Context precision | Are the retrieved chunks relevant to the question? |
-| Context recall | Did retrieval find all the chunks needed to answer? |
-
-### Step 2 — Hybrid retrieval
-Add BM25 keyword search alongside the existing vector search, combined via LangChain's `EnsembleRetriever`. BM25 is strong on exact financial terms ("net sales", "proved reserves") that vector search can miss due to vocabulary mismatch.
-
-### Step 3 — Domain-specific embeddings
-Fine-tune an embedding model on financial QA pairs using contrastive loss (PyTorch). Goal: teach the model that "revenue" and "net sales" are the same thing in this context — something `all-MiniLM-L6-v2` doesn't know.
-
-### Step 4 — AWS deployment
-Move PDF storage to S3, run fine-tuning as a SageMaker Training Job, and add a FastAPI serving layer behind the Streamlit UI.
-
----
+- **Two-column financial filings** (JPMorgan, Goldman Sachs) need dedicated layout handling to
+  avoid interleaving text from adjacent columns — implemented, but retrieval on these filings
+  still trails the single-column majority of the benchmark.
+- **Wider retrieval (k=20) trades some ranking precision for recall.** More of the right
+  information reaches the model, but a few marginal chunks ride along with it.
+- **Fine-tuned embeddings help in aggregate but not demonstrably for the specific vocabulary gaps
+  they were built to close** — see the engineering notes for what the per-company breakdown shows.
 
 ## Author
 
